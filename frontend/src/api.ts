@@ -1,0 +1,180 @@
+// Typed client for the Babel backend (proxied to http://127.0.0.1:8000 by Vite in dev).
+
+export type Kind = 'image' | 'link' | 'text'
+
+export interface Tag {
+  tag: string
+  by: 'auto' | 'user'
+}
+
+export interface Annotation {
+  id: string
+  body: string
+  created_at: number
+}
+
+export interface ShelfRef {
+  id: string
+  name: string
+  color: string
+  icon: string
+  added_by: string
+}
+
+export interface Item {
+  id: string
+  kind: Kind
+  title: string
+  description: string
+  description_edited: boolean
+  body_text: string
+  url: string | null
+  canonical_url: string | null
+  source: string
+  site_name: string | null
+  author: string | null
+  thumb_url: string | null
+  image_url: string | null
+  width: number | null
+  height: number | null
+  tags: Tag[]
+  status: 'cart' | 'shelved'
+  source_date: number | null
+  created_at: number
+  updated_at: number
+  last_opened_at: number | null
+  open_count: number
+  annotations: Annotation[]
+  shelves: ShelfRef[]
+  alt_text: string
+  display_title: string
+  embedded: boolean
+}
+
+export interface Shelf {
+  id: string
+  name: string
+  description: string
+  color: string
+  icon: string
+  auto_sort: number
+  created_at: number
+  item_count: number
+  cover_path: string | null
+}
+
+export interface ShelfSuggestion {
+  shelf: Shelf
+  similarity: number
+  score: number
+  suggested: boolean
+}
+
+export interface SaveResponse {
+  item: Item
+  duplicate: boolean
+  possible_duplicate_of: string | null
+  suggestions: ShelfSuggestion[]
+}
+
+export interface SearchResult {
+  item: Item
+  score: number
+  similarity: number
+  matched_via: 'text' | 'image'
+  reasons: string[]
+}
+
+export interface SearchResponse {
+  query: string
+  hints: { sources: string[]; kinds: string[]; time_label: string | null }
+  results: SearchResult[]
+  confidence: 'high' | 'medium' | 'low' | 'none'
+}
+
+export interface Health {
+  ok: boolean
+  embedder: { state: string; name: string | null; model?: string; device?: string; reason?: string; cross_modal: boolean | null }
+  reindexing: { running: boolean; done: number; total: number }
+  stats: { total: number; cart: number; images: number; links: number; notes: number; shelves: number }
+}
+
+export class ApiError extends Error {
+  status: number
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
+  }
+}
+
+async function req<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, {
+    ...init,
+    headers: init?.body instanceof FormData ? init?.headers : { 'Content-Type': 'application/json', ...init?.headers },
+  })
+  if (!res.ok) {
+    let msg = `Something went wrong (${res.status})`
+    try {
+      const body = await res.json()
+      if (typeof body.detail === 'string') msg = body.detail
+    } catch {
+      /* not JSON */
+    }
+    throw new ApiError(res.status, msg)
+  }
+  return res.json() as Promise<T>
+}
+
+const json = (method: string, body?: unknown): RequestInit => ({ method, body: body === undefined ? undefined : JSON.stringify(body) })
+
+export interface ListParams {
+  status?: string
+  kind?: string
+  source?: string
+  shelf?: string
+  tag?: string
+  q?: string
+  sort?: string
+  limit?: number
+  offset?: number
+}
+
+function qs(params: object): string {
+  const p = new URLSearchParams()
+  for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== '') p.set(k, String(v))
+  const s = p.toString()
+  return s ? `?${s}` : ''
+}
+
+export const api = {
+  health: () => req<Health>('/api/health'),
+  items: (params: ListParams = {}) => req<{ total: number; items: Item[] }>(`/api/items${qs(params)}`),
+  item: (id: string) => req<Item>(`/api/items/${id}`),
+  addLink: (url: string, note?: string) => req<SaveResponse>('/api/items/link', json('POST', { url, note })),
+  addText: (text: string, title?: string, note?: string) => req<SaveResponse>('/api/items/text', json('POST', { text, title, note })),
+  upload: (files: File[], note?: string) => {
+    const fd = new FormData()
+    files.forEach((f) => fd.append('files', f))
+    if (note) fd.append('note', note)
+    return req<{ saved: SaveResponse[]; errors: { filename: string; error: string }[] }>('/api/items/upload', { method: 'POST', body: fd })
+  },
+  updateItem: (id: string, patch: { title?: string; description?: string; tags?: string[] }) =>
+    req<Item>(`/api/items/${id}`, json('PATCH', patch)),
+  deleteItem: (id: string) => req<{ ok: boolean }>(`/api/items/${id}`, json('DELETE')),
+  restoreItem: (id: string) => req<Item>(`/api/items/${id}/restore`, json('POST')),
+  markOpened: (id: string) => req<Item>(`/api/items/${id}/open`, json('POST')),
+  addNote: (id: string, body: string) => req<Item>(`/api/items/${id}/annotations`, json('POST', { body })),
+  deleteNote: (noteId: string) => req<Item>(`/api/annotations/${noteId}`, json('DELETE')),
+  related: (id: string) => req<{ item: Item; similarity: number; near_duplicate: boolean }[]>(`/api/items/${id}/related`),
+  suggestions: (id: string) => req<ShelfSuggestion[]>(`/api/items/${id}/shelf-suggestions`),
+  search: (query: string, opts: { kind?: string; source?: string; shelf_id?: string; limit?: number } = {}) =>
+    req<SearchResponse>('/api/search', json('POST', { query, ...opts })),
+  shelves: () => req<Shelf[]>('/api/shelves'),
+  createShelf: (s: { name: string; description?: string; color?: string; icon?: string }) => req<Shelf>('/api/shelves', json('POST', s)),
+  updateShelf: (id: string, s: Partial<{ name: string; description: string; color: string; icon: string }>) =>
+    req<Shelf>(`/api/shelves/${id}`, json('PATCH', s)),
+  deleteShelf: (id: string) => req<{ ok: boolean }>(`/api/shelves/${id}`, json('DELETE')),
+  shelve: (shelfId: string, itemId: string, addedBy = 'user') =>
+    req<Item>(`/api/shelves/${shelfId}/items/${itemId}?added_by=${addedBy}`, json('PUT')),
+  unshelve: (shelfId: string, itemId: string) => req<Item>(`/api/shelves/${shelfId}/items/${itemId}`, json('DELETE')),
+}

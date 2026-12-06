@@ -1,0 +1,15 @@
+# Install PyTorch first (CUDA build for NVIDIA GPUs):
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cu126
+# CPU-only machines can just `pip install torch`.
+fastapi>=0.115
+uvicorn[standard]>=0.32
+python-multipart>=0.0.12
+pydantic>=2.9
+numpy>=2.0
+pillow>=11.0
+httpx>=0.27
+beautifulsoup4>=4.12
+dateparser>=1.2
+sentence-transformers>=5.1
+transformers>=4.57
+pytest>=8.3
