@@ -23,6 +23,11 @@ const PATHS: Record<string, string> = {
   clock: 'M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18zM12 7v5l3 2',
   tag: 'M3 12V4h8l10 10-8 8zM7.5 7.5a1 1 0 1 0 0-.01',
   inbox: 'M3 13h5l1 3h6l1-3h5M5 5h14l2 8v6H3v-6z',
+  mic: 'M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM5 11a7 7 0 0 0 14 0M12 18v3M9 21h6',
+  pin: 'M9 4h6l-1 6 3 3H7l3-3zM12 13v8',
+  thumbsDown: 'M7 4h10l3 8v2h-6l1 5-2 1-5-7V4zM3 4h4v10H3z',
+  refresh: 'M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7',
+  wand: 'M4 20 15 9M14 4v3M18 6l-2 2M20 10h-3M12 6h0',
 }
 
 export function Icon({ name, size = 18, className }: { name: keyof typeof PATHS | string; size?: number; className?: string }) {

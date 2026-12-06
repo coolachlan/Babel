@@ -64,6 +64,7 @@ class Embedder(Protocol):
 
 class GemmaEmbedder:
     cross_modal = True
+    suggest_min = 1.25  # shelf-suggestion threshold, calibrated on the sample library
 
     def __init__(self, model_id: str, dim: int = 768, device: str | None = None):
         import torch
@@ -145,6 +146,7 @@ class FakeEmbedder:
 
     cross_modal = False
     device = "cpu"
+    suggest_min = 1.0  # hashing similarities are flatter, so the bar is lower
 
     def __init__(self, dim: int = 768):
         self.dim = dim

@@ -4,8 +4,8 @@
 
 | Embedder | Top-1 | Top-5 | MRR | Text top-1 | Image-only top-1 | Avg query | Ingest |
 |---|---|---|---|---|---|---|---|
-| fake-hash@768 | 41% | 72% | 0.56 | 58% | 10% | 1 ms | 0.8 s |
-| google/embeddinggemma-2@768 | 100% | 100% | 1.00 | 100% | 100% | 56 ms | 4.1 s |
+| fake-hash@768 | 41% | 72% | 0.56 | 58% | 10% | 1 ms | 0.9 s |
+| google/embeddinggemma-2@768 | 100% | 100% | 1.00 | 100% | 100% | 65 ms | 4.1 s |
 
 Rank of the expected item per query (— = not found in top 50):
 
@@ -38,5 +38,5 @@ Rank of the expected item per query (— = not found in top 50):
 | snowy mountain peaks | image only | 1 | 1 |
 | screenshot of a bar chart | image only | 2 | 1 |
 | pastel color palette swatches | image only | 20 | 1 |
-| screenshot of a note about the dentist appointment | image only (text in image) | 8 | 1 |
+| screenshot of a note about the dentist appointment | image only (text in image) | 16 | 1 |
 | a yellow smiley face | image only | 7 | 1 |

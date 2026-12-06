@@ -460,6 +460,60 @@ class Library:
             c.execute("UPDATE items SET status = CASE WHEN EXISTS (SELECT 1 FROM item_shelves WHERE item_id = ?) "
                       "THEN 'shelved' ELSE 'cart' END WHERE id = ?", (item_id, item_id))
 
+    # ------------------------------------------------------------------ reading rooms
+    def list_rooms(self) -> list[dict]:
+        return self.db.all(
+            "SELECT r.*, (SELECT COUNT(*) FROM reading_room_items x JOIN items i ON i.id = x.item_id "
+            " WHERE x.room_id = r.id AND x.feedback = 1 AND i.deleted_at IS NULL) AS pinned_count, "
+            "(SELECT i.thumb_path FROM reading_room_items x JOIN items i ON i.id = x.item_id "
+            " WHERE x.room_id = r.id AND x.feedback = 1 AND i.deleted_at IS NULL AND i.thumb_path IS NOT NULL "
+            " ORDER BY x.added_at DESC LIMIT 1) AS cover_path "
+            "FROM reading_rooms r ORDER BY r.created_at DESC")
+
+    def get_room(self, room_id: str) -> dict:
+        room = next((r for r in self.list_rooms() if r["id"] == room_id), None)
+        if not room:
+            raise NotFound(room_id)
+        rows = self.db.all("SELECT item_id, feedback FROM reading_room_items WHERE room_id = ? ORDER BY added_at",
+                           (room_id,))
+        room["pinned_ids"] = [r["item_id"] for r in rows if r["feedback"] == 1]
+        room["dismissed_ids"] = [r["item_id"] for r in rows if r["feedback"] == -1]
+        return room
+
+    def create_room(self, name: str, brief: str = "") -> dict:
+        if not (name.strip() or brief.strip()):
+            raise ValueError("Give the reading room a name or describe the project")
+        rid = new_id()
+        with self.db.tx() as c:
+            c.execute("INSERT INTO reading_rooms(id, name, brief, created_at) VALUES (?,?,?,?)",
+                      (rid, (name.strip() or _first_line(brief, 40)), brief.strip(), now()))
+        return self.get_room(rid)
+
+    def update_room(self, room_id: str, name: str | None = None, brief: str | None = None) -> dict:
+        self.get_room(room_id)
+        with self.db.tx() as c:
+            if name is not None:
+                c.execute("UPDATE reading_rooms SET name = ? WHERE id = ?", (name.strip(), room_id))
+            if brief is not None:
+                c.execute("UPDATE reading_rooms SET brief = ? WHERE id = ?", (brief.strip(), room_id))
+        return self.get_room(room_id)
+
+    def delete_room(self, room_id: str) -> None:
+        with self.db.tx() as c:
+            c.execute("DELETE FROM reading_rooms WHERE id = ?", (room_id,))
+
+    def room_feedback(self, room_id: str, item_id: str, feedback: int | None) -> dict:
+        """feedback 1 = pin to room (more like this), -1 = not for this room, None = clear."""
+        self.get_room(room_id); self.get_item(item_id)
+        with self.db.tx() as c:
+            if feedback is None:
+                c.execute("DELETE FROM reading_room_items WHERE room_id = ? AND item_id = ?", (room_id, item_id))
+            else:
+                c.execute("INSERT INTO reading_room_items(room_id, item_id, feedback, added_at) VALUES (?,?,?,?) "
+                          "ON CONFLICT(room_id, item_id) DO UPDATE SET feedback = excluded.feedback",
+                          (room_id, item_id, 1 if feedback > 0 else -1, now()))
+        return self.get_room(room_id)
+
     def stats(self) -> dict:
         r = self.db.one(
             "SELECT COUNT(*) AS total, SUM(status='cart') AS cart, SUM(kind='image') AS images, "

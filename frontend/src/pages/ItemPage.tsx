@@ -6,6 +6,7 @@ import { Icon } from '../components/Icon'
 import { ItemCard } from '../components/ItemCard'
 import { MoleSays } from '../components/Mole'
 import { useToast } from '../components/Toast'
+import { VoiceButton } from '../components/VoiceButton'
 import { KIND_LABELS, displayTitle, fullDate, relativeDate, sourceLabel } from '../format'
 import { useLabel } from '../settings'
 
@@ -187,6 +188,7 @@ function ItemDetail({ item }: { item: Item }) {
           </div>
 
           <Notes item={item} onSaved={refresh} />
+          <PinToRoom itemId={item.id} />
         </div>
       </div>
 
@@ -202,6 +204,47 @@ function ItemDetail({ item }: { item: Item }) {
         </div>
       )}
     </section>
+  )
+}
+
+function PinToRoom({ itemId }: { itemId: string }) {
+  const rooms = useQuery({ queryKey: ['rooms'], queryFn: api.rooms })
+  const qc = useQueryClient()
+  const toast = useToast()
+  const label = useLabel()
+  if (!rooms.data?.length) return null
+  return (
+    <div className="panel">
+      <h2 className="panel__title">
+        <Icon name="lamp" /> {label('rooms')}
+      </h2>
+      <label className="visually-hidden" htmlFor="pin-room">
+        Pin to a reading room
+      </label>
+      <select
+        id="pin-room"
+        className="select--small"
+        value=""
+        onChange={async (e) => {
+          const room = rooms.data.find((r) => r.id === e.target.value)
+          if (!room) return
+          await api.roomFeedback(room.id, itemId, 1)
+          qc.invalidateQueries({ queryKey: ['rooms'] })
+          qc.invalidateQueries({ queryKey: ['room', room.id] })
+          toast(`Pinned to “${room.name}”`, async () => {
+            await api.roomClear(room.id, itemId)
+            qc.invalidateQueries({ queryKey: ['room', room.id] })
+          })
+        }}
+      >
+        <option value="">Pin to a reading room…</option>
+        {rooms.data.map((r) => (
+          <option key={r.id} value={r.id}>
+            {r.name}
+          </option>
+        ))}
+      </select>
+    </div>
   )
 }
 
@@ -352,6 +395,7 @@ function Notes({ item, onSaved }: { item: Item; onSaved: () => void }) {
           Add a note
         </label>
         <input id="new-note" placeholder="Add a note…" value={draft} onChange={(e) => setDraft(e.target.value)} />
+        <VoiceButton value={draft} onText={setDraft} label="Record a voice note" />
         <button className="btn btn--small">Add</button>
       </form>
     </div>

@@ -74,7 +74,47 @@ export interface SaveResponse {
   item: Item
   duplicate: boolean
   possible_duplicate_of: string | null
+  auto_shelved: { id: string; name: string }[]
   suggestions: ShelfSuggestion[]
+}
+
+export type Facet = 'kind' | 'source' | 'time'
+export type Refine = Partial<Record<Facet, string>>
+
+export interface HelpDeskResponse extends SearchResponse {
+  turns: string[]
+  refine: Refine
+  question: { facet: Facet | 'detail'; text: string; options: { label: string; value: string }[] } | null
+}
+
+export interface Recommendation {
+  item: Item
+  score: number
+  matched_via: string
+  strength: 'strong' | 'possible' | 'weak'
+}
+
+export interface Room {
+  id: string
+  name: string
+  brief: string
+  created_at: number
+  pinned_count: number
+  cover_path: string | null
+}
+
+export interface RoomView extends Room {
+  pinned_ids: string[]
+  dismissed_ids: string[]
+  pinned: Item[]
+  recommendations: Recommendation[]
+}
+
+export interface ShelfIdea {
+  name: string
+  description: string
+  cohesion: number
+  items: Item[]
 }
 
 export interface SearchResult {
@@ -169,10 +209,22 @@ export const api = {
   suggestions: (id: string) => req<ShelfSuggestion[]>(`/api/items/${id}/shelf-suggestions`),
   search: (query: string, opts: { kind?: string; source?: string; shelf_id?: string; limit?: number } = {}) =>
     req<SearchResponse>('/api/search', json('POST', { query, ...opts })),
+  helpDesk: (turns: string[], refine: Refine = {}, exclude: string[] = []) =>
+    req<HelpDeskResponse>('/api/helpdesk', json('POST', { turns, refine, exclude })),
   shelves: () => req<Shelf[]>('/api/shelves'),
-  createShelf: (s: { name: string; description?: string; color?: string; icon?: string }) => req<Shelf>('/api/shelves', json('POST', s)),
-  updateShelf: (id: string, s: Partial<{ name: string; description: string; color: string; icon: string }>) =>
+  createShelf: (s: { name: string; description?: string; color?: string; icon?: string; auto_sort?: boolean }) =>
+    req<Shelf>('/api/shelves', json('POST', s)),
+  updateShelf: (id: string, s: Partial<{ name: string; description: string; color: string; icon: string; auto_sort: boolean }>) =>
     req<Shelf>(`/api/shelves/${id}`, json('PATCH', s)),
+  cartSuggestions: () => req<{ item_id: string; shelf_id: string; shelf_name: string; score: number }[]>('/api/cart/suggestions'),
+  shelfIdeas: () => req<ShelfIdea[]>('/api/shelf-ideas'),
+  rooms: () => req<Room[]>('/api/rooms'),
+  room: (id: string) => req<RoomView>(`/api/rooms/${id}`),
+  createRoom: (name: string, brief: string) => req<Room>('/api/rooms', json('POST', { name, brief })),
+  updateRoom: (id: string, patch: { name?: string; brief?: string }) => req<RoomView>(`/api/rooms/${id}`, json('PATCH', patch)),
+  deleteRoom: (id: string) => req<{ ok: boolean }>(`/api/rooms/${id}`, json('DELETE')),
+  roomFeedback: (id: string, itemId: string, feedback: 1 | -1) => req<RoomView>(`/api/rooms/${id}/items/${itemId}?feedback=${feedback}`, json('PUT')),
+  roomClear: (id: string, itemId: string) => req<RoomView>(`/api/rooms/${id}/items/${itemId}`, json('DELETE')),
   deleteShelf: (id: string) => req<{ ok: boolean }>(`/api/shelves/${id}`, json('DELETE')),
   shelve: (shelfId: string, itemId: string, addedBy = 'user') =>
     req<Item>(`/api/shelves/${shelfId}/items/${itemId}?added_by=${addedBy}`, json('PUT')),

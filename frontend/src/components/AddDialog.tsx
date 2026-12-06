@@ -7,6 +7,7 @@ import { api, type SaveResponse } from '../api'
 import { useLabel } from '../settings'
 import { Icon } from './Icon'
 import { MoleSays } from './Mole'
+import { VoiceButton } from './VoiceButton'
 
 type Tab = 'files' | 'link' | 'note'
 
@@ -176,7 +177,10 @@ export function AddDialog({ open, preset, onClose }: { open: boolean; preset?: A
           {tab === 'note' && (
             <div className="field">
               <label htmlFor="add-text">Note</label>
-              <textarea id="add-text" rows={6} value={text} onChange={(e) => setText(e.target.value)} autoFocus />
+              <div className="with-voice">
+                <textarea id="add-text" rows={6} value={text} onChange={(e) => setText(e.target.value)} autoFocus />
+                <VoiceButton value={text} onText={setText} label="Dictate a note" />
+              </div>
             </div>
           )}
 
@@ -184,12 +188,15 @@ export function AddDialog({ open, preset, onClose }: { open: boolean; preset?: A
             <label htmlFor="add-note">
               Why are you saving this? <span className="optional">(optional)</span>
             </label>
-            <input
-              id="add-note"
-              placeholder="e.g. idea for Nina's birthday, or the song I want to find"
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-            />
+            <div className="with-voice">
+              <input
+                id="add-note"
+                placeholder="e.g. idea for Nina's birthday, or the song I want to find"
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+              />
+              <VoiceButton value={note} onText={setNote} label="Say why you're saving it" />
+            </div>
           </div>
 
           {error && (
@@ -228,7 +235,15 @@ function SaveSummary({
   let msg: ReactNode
   if (!results.length) msg = "Hmm, nothing was saved."
   else if (!fresh.length) msg = 'You already have this one! I kept just one copy.'
-  else msg = `Got it! ${fresh.length === 1 ? 'It’s' : `${fresh.length} items are`} waiting in the ${cartLabel} for you to sort.`
+  else {
+    const waiting = fresh.filter((r) => !r.auto_shelved?.length).length
+    const sorted = fresh.length - waiting
+    msg =
+      waiting === 0
+        ? `Got it! I shelved ${sorted === 1 ? 'it' : 'them'} on your auto-sort shelf.`
+        : `Got it! ${waiting === 1 ? (fresh.length === 1 ? 'It’s' : '1 item is') : `${waiting} items are`} waiting in the ${cartLabel} for you to sort.` +
+          (sorted ? ` I auto-sorted ${sorted}.` : '')
+  }
   return (
     <div className="save-summary">
       <MoleSays mood={fresh.length ? 'happy' : 'unsure'}>{msg}</MoleSays>
@@ -252,7 +267,8 @@ function SaveSummary({
 
 function SavedRow({ r }: { r: SaveResponse }) {
   const [item, setItem] = useState(r.item)
-  const [last, setLast] = useState<{ id: string; name: string } | null>(null)
+  // Shelves Babel auto-sorted into (opt-in per shelf) start as undoable, like accepted suggestions.
+  const [last, setLast] = useState<{ id: string; name: string } | null>(r.auto_shelved?.[0] ?? null)
   const qc = useQueryClient()
   const suggested = r.suggestions.filter((s) => s.suggested && !item.shelves.some((x) => x.id === s.shelf.id))
   return (
@@ -290,7 +306,8 @@ function SavedRow({ r }: { r: SaveResponse }) {
         )}
         {item.shelves.length > 0 && (
           <p className="hint" aria-live="polite">
-            On: {item.shelves.map((s) => s.name).join(', ')}
+            {r.auto_shelved?.length && last && r.auto_shelved.some((a) => a.id === last.id) ? 'Auto-sorted onto: ' : 'On: '}
+            {item.shelves.map((s) => s.name).join(', ')}
             {last && (
               <>
                 {' · '}
