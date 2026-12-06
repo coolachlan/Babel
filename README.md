@@ -7,7 +7,8 @@ fish shirt reel from last week", "a photo of the night sky").
 **Core technical feature:** a locally running multimodal embedding model
 ([EmbeddingGemma 2](https://ai.google.dev/gemma/docs/embeddinggemma/model_card_2)) puts text and
 images in one vector space. Search, related items, shelf suggestions, auto-tags/alt text,
-duplicate detection and (next) reading-room recommendations all reuse those same vectors.
+duplicate detection, Help Desk follow-up questions, new-shelf ideas and reading-room
+recommendations all reuse those same vectors.
 Nothing leaves your machine except fetching previews of links you save.
 
 ## Run it
@@ -55,7 +56,7 @@ back to this automatically and the sidebar says "Practice mode".
 
 ```powershell
 cd backend
-.\.venv\Scripts\python -m pytest -q             # core tests (fake embedder, ~1 s)
+.\.venv\Scripts\python -m pytest -q             # core + Phase 2 tests (fake embedder, a few seconds)
 .\.venv\Scripts\python scripts\eval.py          # fake vs EmbeddingGemma 2 on 29 vague queries
 ```
 
@@ -95,6 +96,22 @@ Key ideas:
 * **Shelf suggestions.** A shelf's vector blends its name/description with the centroid of its
   items (examples count for more as the shelf fills up). An item is suggested for a shelf when it's
   unusually close compared with the rest of the library. Nothing moves without a click.
+* **Help Desk conversation.** Each detail you add is joined onto the earlier ones and re-searched
+  as one description. When the results are ambiguous, Babel asks one scripted follow-up
+  (kind of thing, when, or which app) only if the top results actually split on that facet, so
+  the answer is useful. If nothing scores well it asks for a detail instead. Answers boost
+  matching items rather than filtering, and "None of these" excludes what you've already seen.
+  Boosts are damped for weak matches, so "this week" can't push an unrelated recent item to the top.
+* **Reading Rooms.** Describe a project and Babel recommends saves for it. Pinning and "Not for this"
+  feed back into the search (Rocchio-style: the brief, plus pinned items, minus dismissed ones), so
+  the list improves as you curate. Each recommendation is labelled strong, possible or weak.
+* **Returns Cart.** New saves wait here with shelf suggestions ("accept all" can be undone). Babel
+  also spots groups of 3+ unsorted items that are unusually similar to each other and offers to
+  make them a new shelf.
+* **Auto-sort (opt-in per shelf).** A new save goes straight onto a shelf only when the match is
+  strong, or clearly better than any other shelf. The save dialog says so and offers Undo.
+* **Voice input.** Help Desk, notes and "why I saved this" fields accept dictation (browser Web
+  Speech API; some browsers process speech online, and the button's tooltip says so).
 * **Lightweight storage.** Links keep a ~30 KB thumbnail, not the page. Uploaded images keep a
   resized copy (max 1600 px WebP) plus thumbnail. Exact duplicates (same file or same cleaned URL)
   are merged; near-identical images are flagged.
@@ -104,7 +121,7 @@ Key ideas:
 
 ## Status
 
-Phase 1 (core infrastructure) is done. Phase 2: Help Desk follow-up questions and voice input,
-Reading Rooms UI (backend `POST /api/recommend` already exists), auto-sort shelves, related-content
-polish. Phase 3 ideas: constellation map (`GET /api/map` already returns 2D positions), resurfacing,
+Phase 1 (core infrastructure) and Phase 2 (Help Desk conversation, Reading Rooms, Returns Cart
+with shelf ideas, opt-in auto-sort, voice input, related content, annotations) are done.
+Phase 3 ideas: constellation map (`GET /api/map` already returns 2D positions), resurfacing,
 decay/archiving, share-target PWA.

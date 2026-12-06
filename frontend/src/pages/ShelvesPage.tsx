@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { api } from '../api'
+import { api, type Shelf } from '../api'
 import { Icon } from '../components/Icon'
 import { ItemGrid } from '../components/ItemCard'
 import { MoleSays } from '../components/Mole'
@@ -17,6 +17,7 @@ export function ShelvesPage() {
   const [name, setName] = useState('')
   const [desc, setDesc] = useState('')
   const [color, setColor] = useState('green')
+  const [autoSort, setAutoSort] = useState(false)
 
   return (
     <section>
@@ -34,6 +35,7 @@ export function ShelvesPage() {
               {s.description && <p>{s.description}</p>}
               <span className="hint">
                 {s.item_count} {s.item_count === 1 ? 'item' : 'items'}
+                {!!s.auto_sort && ' · auto-sort on'}
               </span>
             </div>
           </Link>
@@ -45,9 +47,10 @@ export function ShelvesPage() {
         onSubmit={async (e) => {
           e.preventDefault()
           if (!name.trim()) return
-          await api.createShelf({ name, description: desc, color })
+          await api.createShelf({ name, description: desc, color, auto_sort: autoSort })
           setName('')
           setDesc('')
+          setAutoSort(false)
           qc.invalidateQueries()
         }}
       >
@@ -75,9 +78,66 @@ export function ShelvesPage() {
             ))}
           </div>
         </fieldset>
+        <label className="check">
+          <input type="checkbox" checked={autoSort} onChange={(e) => setAutoSort(e.target.checked)} />
+          <span>
+            <strong>Let Babel auto-sort into this shelf</strong>
+            <span className="hint">New saves that clearly belong here are shelved automatically (you can always undo).</span>
+          </span>
+        </label>
         <button className="btn btn--primary">Create shelf</button>
       </form>
     </section>
+  )
+}
+
+function ShelfSettings({ shelf }: { shelf: Shelf }) {
+  const qc = useQueryClient()
+  const [open, setOpen] = useState(false)
+  const [name, setName] = useState(shelf.name)
+  const [desc, setDesc] = useState(shelf.description)
+  const save = async (patch: Parameters<typeof api.updateShelf>[1]) => {
+    await api.updateShelf(shelf.id, patch)
+    qc.invalidateQueries()
+  }
+  return (
+    <div className="shelf-settings">
+      <label className="check check--inline">
+        <input type="checkbox" checked={!!shelf.auto_sort} onChange={(e) => save({ auto_sort: e.target.checked })} />
+        <span>
+          <strong>Auto-sort</strong> <span className="hint">New saves that clearly belong here are shelved automatically.</span>
+        </span>
+      </label>
+      {!open ? (
+        <button className="link-btn" onClick={() => setOpen(true)}>
+          <Icon name="edit" size={14} /> Rename or describe
+        </button>
+      ) : (
+        <form
+          className="panel shelf-edit"
+          onSubmit={async (e) => {
+            e.preventDefault()
+            await save({ name, description: desc })
+            setOpen(false)
+          }}
+        >
+          <div className="field">
+            <label htmlFor="edit-shelf-name">Name</label>
+            <input id="edit-shelf-name" value={name} onChange={(e) => setName(e.target.value)} />
+          </div>
+          <div className="field">
+            <label htmlFor="edit-shelf-desc">What goes here?</label>
+            <input id="edit-shelf-desc" value={desc} onChange={(e) => setDesc(e.target.value)} />
+          </div>
+          <div className="row">
+            <button className="btn btn--primary btn--small">Save</button>
+            <button type="button" className="btn btn--ghost btn--small" onClick={() => setOpen(false)}>
+              Cancel
+            </button>
+          </div>
+        </form>
+      )}
+    </div>
   )
 }
 
@@ -100,6 +160,7 @@ export function ShelfPage() {
         <h1>{shelf?.name}</h1>
         {shelf?.description && <p className="page-sub">{shelf.description}</p>}
       </div>
+      {shelf && <ShelfSettings key={shelf.id + shelf.name + shelf.description + shelf.auto_sort} shelf={shelf} />}
       <ItemGrid
         items={items.data?.items ?? []}
         empty={<MoleSays>This shelf is empty. Shelve things from the {label('cart')} or any item’s page.</MoleSays>}

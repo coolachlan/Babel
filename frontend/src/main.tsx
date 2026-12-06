@@ -12,7 +12,7 @@ import { SettingsProvider } from './settings'
 import { HelpDeskPage } from './pages/HelpDeskPage'
 import { ItemPage } from './pages/ItemPage'
 import { LibraryPage } from './pages/LibraryPage'
-import { ReadingRoomsPage } from './pages/ReadingRoomsPage'
+import { ReadingRoomPage, ReadingRoomsPage } from './pages/ReadingRoomsPage'
 import { ReturnsCartPage } from './pages/ReturnsCartPage'
 import { SettingsPage } from './pages/SettingsPage'
 import { ShelfPage, ShelvesPage } from './pages/ShelvesPage'
@@ -33,6 +33,7 @@ createRoot(document.getElementById('root')!).render(
                 <Route path="shelves" element={<ShelvesPage />} />
                 <Route path="shelves/:id" element={<ShelfPage />} />
                 <Route path="reading-rooms" element={<ReadingRoomsPage />} />
+                <Route path="reading-rooms/:id" element={<ReadingRoomPage />} />
                 <Route path="item/:id" element={<ItemPage />} />
                 <Route path="settings" element={<SettingsPage />} />
               </Route>

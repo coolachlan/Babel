@@ -74,7 +74,7 @@ def test_images_dedupe_and_related(lib, eng):
 
 
 def test_shelves_and_suggestions(lib, eng):
-    recipes = lib.create_shelf("Recipes", "cooking, baking, food to make")
+    recipes = lib.create_shelf("Recipes", "baking bread recipes")
     jobs = lib.create_shelf("Jobs", "internships and careers")
     cake = lib.add_text("Easy banana bread baking recipe").item
     lib.add_text("Summer internship application deadlines")

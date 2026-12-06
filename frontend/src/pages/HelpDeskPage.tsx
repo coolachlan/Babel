@@ -1,84 +1,214 @@
-// Phase 1 Help Desk: semantic search with Babel. (Phase 2 adds clarifying follow-ups and voice.)
-import { useEffect, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+// Help Desk: a conversation with Babel. Each detail you add is folded into one richer
+// description; when the top results are a close call, Babel asks one follow-up question.
+import { useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { api, type SearchResponse } from '../api'
+import { api, type Facet, type HelpDeskResponse, type Refine } from '../api'
+import { Icon } from '../components/Icon'
 import { ItemCard } from '../components/ItemCard'
-import { MoleSays, type Mood } from '../components/Mole'
-import { useLabel } from '../settings'
+import { Mole, MoleSays, type Mood } from '../components/Mole'
+import { VoiceButton } from '../components/VoiceButton'
+import { useLabel, useSettings } from '../settings'
 
 const EXAMPLES = [
   'the reel where someone sews a fish onto a purple shirt',
   'government internship in DC',
   'a photo of the night sky',
-  'japanese fish dinner idea',
+  'a recipe',
   'something cozy I pinned for my room',
 ]
 
-function moleLine(r: SearchResponse | undefined, loading: boolean): [Mood, string] {
-  if (loading) return ['thinking', 'Let me check the stacks…']
-  if (!r) return ['idle', 'Hello! Describe what you’re looking for, as vaguely as you like. I’ll find the closest matches.']
-  if (r.confidence === 'none') return ['unsure', 'I couldn’t find anything yet. Is the library empty?']
-  const hint = [r.hints.sources.length ? `from ${r.hints.sources.join(' or ')}` : '', r.hints.time_label ? `around ${r.hints.time_label}` : '']
+interface Msg {
+  who: 'babel' | 'you'
+  text: string
+  mood?: Mood
+  question?: HelpDeskResponse['question']
+}
+
+function babelReply(r: HelpDeskResponse): Msg {
+  const hint = [
+    r.hints.sources.length ? `from ${r.hints.sources.join(' or ')}` : '',
+    r.hints.time_label ? `saved around ${r.hints.time_label}` : '',
+  ]
     .filter(Boolean)
     .join(', ')
-  const noted = hint ? ` (I paid extra attention to things ${hint}.)` : ''
-  if (r.confidence === 'high') return ['happy', `I think this is the one!${noted}`]
-  if (r.confidence === 'medium') return ['happy', `Here’s my best guess, with a few close alternatives.${noted}`]
-  return ['unsure', `I couldn’t find an exact match, but these are the closest things on the shelves.${noted}`]
+  const noted = hint ? ` I paid extra attention to things ${hint}.` : ''
+  if (!r.results.length) return { who: 'babel', mood: 'unsure', text: 'I couldn’t find anything. Is the library empty?' }
+  if (r.confidence === 'high') return { who: 'babel', mood: 'happy', text: `I think this is the one!${noted}` }
+  const text =
+    r.confidence === 'medium'
+      ? `Here’s my best guess, but a few others are close.${noted}`
+      : `I couldn’t find an exact match. These are the closest things on the shelves.${noted}`
+  return { who: 'babel', mood: r.confidence === 'medium' ? 'idle' : 'unsure', text, question: r.question }
 }
 
 export function HelpDeskPage() {
   const label = useLabel()
+  const { settings } = useSettings()
   const [params, setParams] = useSearchParams()
   const q = params.get('q') ?? ''
-  const [draft, setDraft] = useState(q)
-  useEffect(() => setDraft(q), [q])
 
-  const search = useQuery({ queryKey: ['search', q], queryFn: () => api.search(q, { limit: 12 }), enabled: !!q })
-  const [mood, line] = moleLine(search.data, search.isFetching)
+  const [turns, setTurns] = useState<string[]>([])
+  const [refine, setRefine] = useState<Refine>({})
+  const [exclude, setExclude] = useState<string[]>([])
+  const [thread, setThread] = useState<Msg[]>([])
+  const [res, setRes] = useState<HelpDeskResponse | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [draft, setDraft] = useState('')
+  const started = useRef<string | null>(null)
+  const inputRef = useRef<HTMLTextAreaElement>(null)
+
+  async function ask(nextTurns: string[], nextRefine: Refine, nextExclude: string[], youSaid: string) {
+    setTurns(nextTurns)
+    setRefine(nextRefine)
+    setExclude(nextExclude)
+    setThread((t) => [...t, { who: 'you', text: youSaid }])
+    setBusy(true)
+    setError(null)
+    try {
+      const r = await api.helpDesk(nextTurns, nextRefine, nextExclude)
+      setRes(r)
+      setThread((t) => [...t, babelReply(r)])
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  function reset() {
+    setTurns([])
+    setRefine({})
+    setExclude([])
+    setThread([])
+    setRes(null)
+    setDraft('')
+  }
+
+  // A search from the top bar (?q=...) starts a fresh conversation.
+  useEffect(() => {
+    if (q && started.current !== q) {
+      started.current = q
+      reset()
+      ask([q], {}, [], q)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [q])
+
+  function send() {
+    const text = draft.trim()
+    if (!text || busy) return
+    setDraft('')
+    if (!turns.length) {
+      started.current = text
+      setParams({ q: text }, { replace: true })
+      ask([text], {}, [], text)
+    } else ask([...turns, text], refine, exclude, text)
+  }
+
+  function answer(facet: Facet, value: string, text: string) {
+    ask(turns, { ...refine, [facet]: value }, exclude, text)
+  }
+
+  function noneOfThese() {
+    const shown = res?.results.slice(0, 6).map((r) => r.item.id) ?? []
+    ask(turns, refine, [...exclude, ...shown], 'None of these.')
+    inputRef.current?.focus()
+  }
+
+  const last = thread[thread.length - 1]
+  const pendingQuestion = !busy && last?.who === 'babel' ? last.question : null
 
   return (
-    <section>
-      <div className="page-head">
-        <h1>{label('helpdesk')}</h1>
-        <p className="page-sub">Search by meaning, not exact words. Pictures included.</p>
+    <section className="helpdesk">
+      <div className="page-head page-head--row">
+        <div>
+          <h1>{label('helpdesk')}</h1>
+          <p className="page-sub">Describe it however you remember it. Babel searches by meaning, pictures included.</p>
+        </div>
+        {thread.length > 0 && (
+          <button className="btn btn--ghost" onClick={() => (reset(), setParams({}), (started.current = null))}>
+            <Icon name="refresh" /> Start over
+          </button>
+        )}
       </div>
 
-      <MoleSays mood={mood} size={110}>
-        {line}
-      </MoleSays>
+      {thread.length === 0 ? (
+        <MoleSays mood="idle" size={110}>
+          Hello! What are you looking for? Be as vague as you like: “that recipe with noodles”, “a picture of the night sky”…
+          If I’m not sure, I’ll ask you a question or two.
+        </MoleSays>
+      ) : (
+        <ol className="thread" role="log" aria-live="polite" aria-label="Conversation with Babel">
+          {thread.map((m, i) => (
+            <li key={i} className={`msg msg--${m.who}`}>
+              {m.who === 'babel' && !settings.plainMode && <Mole mood={i === thread.length - 1 && busy ? 'thinking' : m.mood} size={52} />}
+              <div className="msg__bubble">
+                <span className="visually-hidden">{m.who === 'babel' ? 'Babel: ' : 'You: '}</span>
+                {settings.plainMode && m.who === 'babel' && <strong>Babel: </strong>}
+                {m.text}
+                {m.question && <p className="msg__question">{m.question.text}</p>}
+              </div>
+            </li>
+          ))}
+          {busy && (
+            <li className="msg msg--babel">
+              {!settings.plainMode && <Mole mood="thinking" size={52} />}
+              <div className="msg__bubble msg__bubble--busy">Checking the stacks…</div>
+            </li>
+          )}
+        </ol>
+      )}
+
+      {pendingQuestion && pendingQuestion.facet !== 'detail' && (
+        <div className="quick-replies" role="group" aria-label={pendingQuestion.text}>
+          {pendingQuestion.options.map((o) => (
+            <button key={o.value} className="chip chip--reply" onClick={() => answer(pendingQuestion.facet as Facet, o.value, o.label)}>
+              {o.label}
+            </button>
+          ))}
+          <button className="chip" onClick={() => answer(pendingQuestion.facet as Facet, 'any', 'I’m not sure.')}>
+            Not sure
+          </button>
+        </div>
+      )}
 
       <form
         className="desk-search"
         role="search"
         onSubmit={(e) => {
           e.preventDefault()
-          if (draft.trim()) setParams({ q: draft.trim() })
+          send()
         }}
       >
         <label htmlFor="desk-q" className="visually-hidden">
-          Describe what you're looking for
+          {turns.length ? 'Add another detail' : "Describe what you're looking for"}
         </label>
         <textarea
           id="desk-q"
+          ref={inputRef}
           rows={2}
           value={draft}
-          placeholder="e.g. “a TikTok edit of a 2000s pop star in court, electronic grunge music”"
+          placeholder={
+            turns.length
+              ? 'Add a detail: “the shirt was purple”, “a girl with glasses made it”, “saved it a week ago”…'
+              : 'e.g. “a TikTok edit of a 2000s pop star in court, electronic grunge music”'
+          }
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault()
-              if (draft.trim()) setParams({ q: draft.trim() })
+              send()
             }
           }}
         />
-        <button className="btn btn--primary" type="submit">
-          Find it
+        <VoiceButton value={draft} onText={setDraft} label="Describe it out loud" />
+        <button className="btn btn--primary" type="submit" disabled={busy || !draft.trim()}>
+          {turns.length ? 'Add detail' : 'Find it'}
         </button>
       </form>
 
-      {!q && (
+      {thread.length === 0 && (
         <div className="examples">
           <span>Try:</span>
           {EXAMPLES.map((ex) => (
@@ -89,15 +219,20 @@ export function HelpDeskPage() {
         </div>
       )}
 
-      {search.isError && <p className="error">{(search.error as Error).message}</p>}
+      {error && <p className="error">{error}</p>}
 
-      {search.data && search.data.results.length > 0 && (
+      {res && res.results.length > 0 && (
         <>
-          <h2 className="section-title">{search.data.confidence === 'low' ? 'Closest matches' : 'Results'}</h2>
+          <div className="results-head">
+            <h2 className="section-title">{res.confidence === 'low' ? 'Closest matches' : 'Results'}</h2>
+            <button className="btn btn--small" onClick={noneOfThese} disabled={busy}>
+              <Icon name="x" size={14} /> None of these
+            </button>
+          </div>
           <div className="grid">
-            {search.data.results.map((r, i) => (
-              <div key={r.item.id} className={i === 0 && search.data!.confidence === 'high' ? 'best-match' : ''}>
-                {i === 0 && search.data!.confidence === 'high' && <span className="best-match__label">Best match</span>}
+            {res.results.map((r, i) => (
+              <div key={r.item.id} className={i === 0 && res.confidence === 'high' ? 'best-match' : ''}>
+                {i === 0 && res.confidence === 'high' && <span className="best-match__label">Best match</span>}
                 <ItemCard item={r.item} reasons={r.reasons} />
               </div>
             ))}

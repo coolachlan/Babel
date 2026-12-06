@@ -85,8 +85,10 @@ def eng() -> SearchEngine:
 
 
 def _saved(r: SaveResult) -> dict:
-    return {"item": r.item, "duplicate": r.duplicate, "possible_duplicate_of": r.possible_duplicate_of,
-            "suggestions": eng().shelf_suggestions(r.item["id"])}
+    auto = [] if r.duplicate else eng().auto_sort(r.item["id"])
+    item = lib().get_item(r.item["id"]) if auto else r.item
+    return {"item": item, "duplicate": r.duplicate, "possible_duplicate_of": r.possible_duplicate_of,
+            "auto_shelved": auto, "suggestions": eng().shelf_suggestions(r.item["id"])}
 
 
 # ---------------------------------------------------------------------- status
@@ -213,6 +215,18 @@ def search(body: SearchIn):
                         shelf_id=body.shelf_id, status=body.status)
 
 
+class HelpDeskIn(BaseModel):
+    turns: list[str]
+    refine: dict[str, str | None] = {}
+    exclude: list[str] = []
+    limit: int = Field(12, ge=1, le=50)
+
+
+@app.post("/api/helpdesk")
+def help_desk(body: HelpDeskIn):
+    return eng().help_desk(body.turns, refine=body.refine, exclude=body.exclude, limit=body.limit)
+
+
 @app.get("/api/parse")
 def parse(q: str):
     return parse_query(q).as_dict()
@@ -282,6 +296,72 @@ def shelve(shelf_id: str, item_id: str, added_by: str = "user"):
 @app.delete("/api/shelves/{shelf_id}/items/{item_id}")
 def unshelve(shelf_id: str, item_id: str):
     return lib().unshelve(item_id, shelf_id)
+
+
+@app.get("/api/cart/suggestions")
+def cart_suggestions():
+    return eng().cart_suggestions()
+
+
+@app.get("/api/shelf-ideas")
+def shelf_ideas():
+    return eng().shelf_ideas()
+
+
+# ---------------------------------------------------------------------- reading rooms
+
+class RoomIn(BaseModel):
+    name: str = ""
+    brief: str = ""
+
+
+class RoomPatch(BaseModel):
+    name: str | None = None
+    brief: str | None = None
+
+
+def _room_view(room: dict) -> dict:
+    pinned = lib().get_items(room["pinned_ids"])
+    room["pinned"] = [pinned[i] for i in room["pinned_ids"] if i in pinned]
+    room["recommendations"] = eng().recommend(room["brief"], keep=room["pinned_ids"],
+                                              drop=room["dismissed_ids"])
+    return room
+
+
+@app.get("/api/rooms")
+def list_rooms():
+    return lib().list_rooms()
+
+
+@app.post("/api/rooms")
+def create_room(body: RoomIn):
+    return lib().create_room(body.name, body.brief)
+
+
+@app.get("/api/rooms/{room_id}")
+def get_room(room_id: str):
+    return _room_view(lib().get_room(room_id))
+
+
+@app.patch("/api/rooms/{room_id}")
+def patch_room(room_id: str, body: RoomPatch):
+    return _room_view(lib().update_room(room_id, body.name, body.brief))
+
+
+@app.delete("/api/rooms/{room_id}")
+def delete_room(room_id: str):
+    lib().delete_room(room_id)
+    return {"ok": True}
+
+
+@app.put("/api/rooms/{room_id}/items/{item_id}")
+def room_feedback(room_id: str, item_id: str, feedback: int = 1):
+    return _room_view(lib().room_feedback(room_id, item_id, feedback))
+
+
+@app.delete("/api/rooms/{room_id}/items/{item_id}")
+def room_clear(room_id: str, item_id: str):
+    return _room_view(lib().room_feedback(room_id, item_id, None))
 
 
 # ---------------------------------------------------------------------- frontend (built)

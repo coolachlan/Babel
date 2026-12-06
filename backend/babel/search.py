@@ -46,6 +46,28 @@ MONTHS = ["january", "february", "march", "april", "may", "june", "july", "augus
           "september", "october", "november", "december"]
 
 
+SOURCE_NAMES = {
+    "instagram": "Instagram", "tiktok": "TikTok", "pinterest": "Pinterest", "youtube": "YouTube",
+    "x": "X / Twitter", "reddit": "Reddit", "artstation": "ArtStation", "wikipedia": "Wikipedia",
+    "web": "a website", "upload": "your uploads", "screenshot": "a screenshot", "note": "your notes",
+}
+_STOP = {"this", "that", "with", "from", "your", "have", "about", "what", "when", "where", "there",
+          "their", "they", "will", "into", "just", "like", "more", "some", "image", "photo", "screenshot"}
+TIME_BUCKETS = {"week": "This week", "month": "Earlier this month", "older": "Longer ago"}
+KIND_NAMES = {"image": "A picture", "link": "A link or post", "text": "A note"}
+
+
+def source_label(it: dict) -> str:
+    if it["source"] == "web" and it.get("site_name"):
+        return it["site_name"]
+    return SOURCE_NAMES.get(it["source"], it["source"].capitalize())
+
+
+def time_bucket(ts: float, now: float | None = None) -> str:
+    age = ((now or time.time()) - ts) / DAY
+    return "week" if age <= 7 else "month" if age <= 31 else "older"
+
+
 @dataclass
 class QueryHints:
     sources: list[str] = field(default_factory=list)
@@ -157,7 +179,12 @@ class SearchEngine:
 
     def search(self, query: str, *, limit: int = 20, kind: str | None = None,
                source: str | None = None, shelf_id: str | None = None,
-               status: str | None = None, use_hints: bool = True) -> dict:
+               status: str | None = None, use_hints: bool = True,
+               refine: dict | None = None, exclude: set[str] | None = None) -> dict:
+        """refine: answers to Babel's follow-up questions ({kind, source, time}); strong boosts.
+        exclude: items the user already rejected ("none of these")."""
+        refine = {k: v for k, v in (refine or {}).items() if v}
+        exclude = exclude or set()
         query = query.strip()
         if not query:
             return {"query": query, "results": [], "hints": QueryHints().as_dict(), "confidence": "none"}
@@ -173,34 +200,115 @@ class SearchEngine:
         results = []
         for item_id, s in scored.items():
             it = items.get(item_id)
-            if not it:
+            if not it or item_id in exclude:
                 continue
             # Explicit UI filters are hard filters...
             if (kind and it["kind"] != kind) or (source and it["source"] != source) \
                     or (status and it["status"] != status) \
                     or (shelf_members is not None and item_id not in shelf_members):
                 continue
-            # ...but hints parsed from the sentence only nudge the ranking.
+            # ...but hints parsed from the sentence only nudge the ranking. Boosts mostly go to
+            # items that are already somewhat relevant, so "saved this week" doesn't drag every
+            # recent but unrelated save into the results.
             score, reasons = s["score"], []
+            gate = 1.0 if s["score"] >= 1.0 else 0.25
             if hints.sources and it["source"] in hints.sources:
-                score += 0.8
-                reasons.append(f"from {it['site_name'] or it['source'].capitalize()}")
+                score += 0.8 * gate
+                reasons.append(f"from {source_label(it)}")
             if hints.kinds and it["kind"] in hints.kinds:
-                score += 0.4
+                score += 0.4 * gate
             if hints.time_window:
                 tb = max(_time_boost(it["created_at"], hints.time_window),
                          _time_boost(it.get("source_date"), hints.time_window) * 0.8)
                 if tb > 0:
-                    score += 1.0 * tb
-                    if tb > 0.5:
+                    score += 1.0 * tb * gate
+                    if tb > 0.5 and gate == 1.0:
                         reasons.append(f"saved around {hints.time_label}")
+            # Answers to follow-up questions are explicit, so they count for more than hints,
+            # but they still don't hide anything (people misremember).
+            if refine.get("kind") and it["kind"] == refine["kind"]:
+                score += 2.0 * gate
+            if refine.get("source") and it["source"] == refine["source"]:
+                score += 2.0 * gate
+                reasons.append(f"from {source_label(it)}")
+            if refine.get("time") and time_bucket(it["created_at"]) == refine["time"]:
+                score += 1.5 * gate
+                if gate == 1.0:
+                    reasons.append(f"saved {TIME_BUCKETS[refine['time']].lower()}")
             reasons.insert(0, self._why(it, s, query))
             results.append({"item": it, "score": round(score, 3), "similarity": round(s["sim"], 4),
                             "matched_via": s["via"], "reasons": reasons})
         results.sort(key=lambda r: -r["score"])
         results = results[:limit]
-        return {"query": query, "hints": hints.as_dict(), "results": results,
+        return {"query": query, "hints": hints.as_dict(), "refine": refine, "results": results,
                 "confidence": self._confidence(results)}
+
+    # ------------------------------------------------------------------ help desk
+    def help_desk(self, turns: list[str], refine: dict | None = None,
+                  exclude: list[str] | None = None, limit: int = 12) -> dict:
+        """A conversation turn at the Help Desk.
+
+        Every detail the person has given so far is joined into one description and embedded
+        together, so "a fish shirt reel" + "the shirt was purple, saved a week ago" becomes a
+        single, richer query. If the top results are still a close call, Babel asks the one
+        follow-up question that best tells them apart (no language model, just the metadata of
+        the competing items).
+        """
+        turns = [t.strip() for t in turns if t and t.strip()]
+        refine = {k: v for k, v in (refine or {}).items() if v}
+        query = ". ".join(turns)
+        res = self.search(query, limit=limit, refine=refine, exclude=set(exclude or []))
+        res["turns"] = turns
+        res["question"] = None if res["confidence"] == "high" else self._clarify(res, refine)
+        return res
+
+    def _clarify(self, res: dict, refine: dict) -> dict | None:
+        results = res["results"]
+        if not results:
+            return None
+        top = results[0]["score"]
+        close = [r["item"] for r in results if r["score"] >= top - 1.5][:10]
+        hints = res["hints"]
+        asked = set(refine) | {"source" if hints["sources"] else "", "kind" if hints["kinds"] else "",
+                               "time" if hints["time_label"] else ""}
+
+        detail = {"facet": "detail", "options": [],
+                  "text": "Can you tell me anything else? Colours, people, words in it, a song, "
+                          "or what you wanted it for all help."}
+        if top < 2.0:
+            # Nothing is a convincing match, so a multiple-choice question would just be noise.
+            return {**detail, "text": "I don't think I've found it yet. " + detail["text"]}
+
+        from collections import Counter
+        facets = {  # in order of how natural the question is to answer
+            "kind": [it["kind"] for it in close],
+            "time": [time_bucket(it["created_at"]) for it in close],
+            "source": [it["source"] for it in close],
+        }
+        best = None
+        for facet, values in facets.items():
+            if facet in asked or len(close) < 2:
+                continue
+            counts = Counter(values)
+            # A useful question splits the contenders: 2+ answers, none covering almost all.
+            if len(counts) >= 2 and counts.most_common(1)[0][1] / len(values) <= 0.75:
+                best = facet
+                break
+        if best:
+            present = list(dict.fromkeys(facets[best]))[:4]  # keep rank order, unique
+            if best == "kind":
+                text = "Was it a picture, a link or post, or a note?"
+                options = [{"label": KIND_NAMES[v], "value": v} for v in present]
+            elif best == "time":
+                text = "Roughly when did you save it?"
+                order = [v for v in TIME_BUCKETS if v in present]
+                options = [{"label": TIME_BUCKETS[v], "value": v} for v in order]
+            else:
+                text = "Do you remember where it came from?"
+                names = {it["source"]: source_label(it) for it in close}
+                options = [{"label": names[v], "value": v} for v in present]
+            return {"facet": best, "text": text, "options": options}
+        return detail  # nothing left to split on: ask for description instead
 
     @staticmethod
     def _confidence(results: list[dict]) -> str:
@@ -279,8 +387,106 @@ class SearchEngine:
         out.sort(key=lambda r: -r["score"])
         top = out[0]["score"] if out else 0
         for r in out:
-            r["suggested"] = r["score"] >= 1.0 and r["score"] >= top - 1.0
+            # threshold is calibrated per model (see embedder.suggest_min)
+            r["suggested"] = r["score"] >= getattr(self.lib.embedder, "suggest_min", 1.25) and r["score"] >= top - 1.0
         return out[:limit]
+
+    AUTO_SORT_MIN = 2.0     # strong match: auto-sort acts on its own
+    AUTO_SORT_CLEAR = 1.5   # good match that is also far ahead of every other shelf
+
+    def auto_sort(self, item_id: str) -> list[dict]:
+        """Shelve a new item on shelves that opted in to auto-sort, if it clearly belongs.
+        Anything less certain stays a suggestion in the Returns Cart."""
+        done = []
+        sugg = self.shelf_suggestions(item_id, limit=10)
+        for n, s in enumerate(sugg):
+            runner_up = max((o["score"] for o in sugg if o is not s), default=0.0)
+            clear_winner = n == 0 and s["score"] >= self.AUTO_SORT_CLEAR and s["score"] - runner_up >= 1.0
+            if s["shelf"]["auto_sort"] and s["suggested"] and (s["score"] >= self.AUTO_SORT_MIN or clear_winner):
+                self.lib.shelve(item_id, s["shelf"]["id"], added_by="auto")
+                done.append({"id": s["shelf"]["id"], "name": s["shelf"]["name"]})
+        return done
+
+    def cart_suggestions(self) -> list[dict]:
+        """Best shelf suggestion for every unsorted item (for 'accept all')."""
+        out = []
+        for it in self.lib.list_items(status="cart", limit=500)["items"]:
+            best = next((s for s in self.shelf_suggestions(it["id"], limit=1) if s["suggested"]), None)
+            if best:
+                out.append({"item_id": it["id"], "shelf_id": best["shelf"]["id"],
+                            "shelf_name": best["shelf"]["name"], "score": best["score"]})
+        return out
+
+    def shelf_ideas(self, min_size: int = 3, max_ideas: int = 4) -> list[dict]:
+        """Find groups of unsorted items that sit close together and could become a new shelf.
+
+        Pairs of cart items are linked when they are unusually similar compared with all pairs
+        in the library (z-score), and connected groups become shelf ideas named after the tag
+        most of their members share.
+        """
+        cart = self.lib.list_items(status="cart", limit=500)["items"]
+        cart_ids = [it["id"] for it in cart if self.lib.index.get(it["id"]) is not None]
+        if len(cart_ids) < min_size:
+            return []
+        all_ids, mat = self.lib.index.matrix("fused")
+        lib_sims = mat @ mat.T
+        iu = np.triu_indices(len(all_ids), k=1)
+        mu, sd = float(lib_sims[iu].mean()), max(float(lib_sims[iu].std()), 0.02)
+        pos = {i: n for n, i in enumerate(all_ids)}
+        idx = [pos[i] for i in cart_ids]
+        z = (lib_sims[np.ix_(idx, idx)] - mu) / sd
+
+        # union-find over strongly linked pairs
+        parent = list(range(len(idx)))
+
+        def find(a):
+            while parent[a] != a:
+                parent[a] = parent[parent[a]]
+                a = parent[a]
+            return a
+
+        for a in range(len(idx)):
+            for b in range(a + 1, len(idx)):
+                if z[a, b] >= 1.2:
+                    parent[find(a)] = find(b)
+        groups: dict[int, list[int]] = {}
+        for a in range(len(idx)):
+            groups.setdefault(find(a), []).append(a)
+
+        by_id = {it["id"]: it for it in cart}
+        existing = {s["name"].lower() for s in self.lib.list_shelves()}
+        ideas = []
+        for members in groups.values():
+            if len(members) < min_size:
+                continue
+            cohesion = float(np.mean([z[a, b] for a in members for b in members if a < b]))
+            if cohesion < 1.5:  # a loose chain of pairs isn't a theme
+                continue
+            items = [by_id[cart_ids[m]] for m in members]
+            from collections import Counter
+            need = max(2, (len(items) + 1) // 2)
+            tag_counts = Counter(t["tag"] for it in items for t in it["tags"])
+            common = [t for t, c in tag_counts.most_common(4) if c >= need]
+            if not common:  # fall back to a word most of the titles share
+                words = Counter(w for it in items for w in set(re.findall(r"[a-z]{4,}", it["title"].lower()))
+                                if w not in _STOP)
+                common = [w for w, c in words.most_common(3) if c >= need]
+            if common:
+                name = common[0].capitalize()
+            else:  # no shared topic word: name it by what the items have in common
+                kinds = Counter(it["kind"] for it in items).most_common(1)[0]
+                srcs = Counter(it["source"] for it in items).most_common(1)[0]
+                if srcs[1] == len(items) and srcs[0] not in ("upload", "web", "note"):
+                    name = f"From {source_label(items[0])}"
+                else:
+                    name = {"image": "Pictures", "link": "Saved links", "text": "Notes"}[kinds[0]] \
+                        if kinds[1] >= need else "Things that go together"
+            if name.lower() in existing:
+                continue
+            ideas.append({"name": name, "description": ", ".join(common), "cohesion": round(cohesion, 2),
+                          "items": items})
+        ideas.sort(key=lambda g: (-len(g["items"]), -g["cohesion"]))
+        return ideas[:max_ideas]
 
     # ------------------------------------------------------------------ reading rooms
     def recommend(self, brief: str, keep: list[str] | None = None, drop: list[str] | None = None,
@@ -298,9 +504,12 @@ class SearchEngine:
             return []
         scored = self._score_vector(l2_normalize(q), modalities=("text", "image", "fused"))
         skip = set(keep) | set(drop)
-        ranked = sorted(((i, s) for i, s in scored.items() if i not in skip), key=lambda x: -x[1]["score"])[:limit]
+        ranked = sorted(((i, s) for i, s in scored.items() if i not in skip), key=lambda x: -x[1]["score"])
+        # Keep clearly relevant items; always show a few so the room never looks empty.
+        ranked = [r for n, r in enumerate(ranked) if r[1]["score"] >= 1.25 or n < 6][:limit]
         items = self.lib.get_items([i for i, _ in ranked])
-        return [{"item": items[i], "score": round(s["score"], 3), "matched_via": s["via"]}
+        return [{"item": items[i], "score": round(s["score"], 3), "matched_via": s["via"],
+                 "strength": "strong" if s["score"] >= 2.0 else "possible" if s["score"] >= 1.25 else "weak"}
                 for i, s in ranked if i in items]
 
     # ------------------------------------------------------------------ map
