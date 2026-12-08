@@ -152,12 +152,15 @@ class Library:
         if it["kind"] == "link" and _placeholder_link_title(it):
             # e.g. Instagram without a login just says "Instagram": use the picture, then the note
             tags = [t["tag"] for t in it["tags"] if t["tag"] != "screenshot"][:3]
-            site = it.get("site_name") or ("Link" if it["source"] == "web" else it["source"].capitalize())
+            site = it.get("site_name") or _SITE_NAMES.get(it["source"]) or (
+                "Link" if it["source"] == "web" else it["source"].capitalize())
             if tags and it.get("thumb_path"):
                 return f"{site}: {', '.join(tags)}"
             notes = it.get("annotations") or []
             if notes:
                 return f"{site}: {_first_line(notes[0]['body'])}"
+            if it.get("author"):
+                return f"{site} by {it['author']}"
         if it["kind"] != "image" or is_meaningful_title(it["title"]) or it.get("title_edited"):
             return it["title"] or it.get("url") or "Untitled"
         if it["description_edited"] and it["description"]:
@@ -204,24 +207,15 @@ class Library:
         `page_text` is text read off that screenshot; it's searchable like page text."""
         canonical = normalize_url(url)
         page_text = re.sub(r"\s+", " ", page_text or "").strip()
-        dup = self.db.one("SELECT id, thumb_path, body_text FROM items WHERE canonical_url = ? AND deleted_at IS NULL",
-                          (canonical,))
+        dup = self._find_link(canonical)
         if dup:
-            if note:
-                self.add_annotation(dup["id"], note)
-            # Sharing it again with a screenshot fills in what the first save was missing.
-            shot = self._picture_thumb(dup["id"], picture) if picture and not dup["thumb_path"] else None
-            new_text = page_text if page_text and not dup["body_text"] else None
-            if shot or new_text:
-                with self.db.tx() as c:
-                    if shot:
-                        c.execute("UPDATE items SET thumb_path = ?, width = ?, height = ? WHERE id = ?",
-                                  (shot[1], shot[2], shot[3], dup["id"]))
-                    if new_text:
-                        c.execute("UPDATE items SET body_text = ? WHERE id = ?", (new_text[:3000], dup["id"]))
-                self.embed_item(dup["id"], image=shot[0] if shot else None, auto_tag=True)
-            return SaveResult(self.get_item(dup["id"]), duplicate=True)
+            return self._link_again(dup, note, picture, page_text)
         prev = fetch_preview(url)
+        if prev.canonical_url != canonical:  # a share link that led to a page already saved
+            dup = self._find_link(prev.canonical_url)
+            if dup:
+                return self._link_again(dup, note, picture, page_text)
+            canonical = prev.canonical_url
         item_id = new_id()
         thumb_path = image_path = None
         width = height = None
@@ -251,6 +245,27 @@ class Library:
                      site_name=prev.site_name, author=prev.author, thumb_path=thumb_path,
                      image_path=image_path, width=width, height=height, source_date=published)
         return self._finish(item_id, note, image=shot_image)
+
+    def _find_link(self, canonical: str) -> dict | None:
+        return self.db.one("SELECT id, thumb_path, body_text FROM items WHERE canonical_url = ? "
+                           "AND deleted_at IS NULL", (canonical,))
+
+    def _link_again(self, dup: dict, note: str | None, picture: bytes | None, page_text: str) -> SaveResult:
+        """A link that's already saved: keep the new note, and fill in what the first save lacked
+        (sharing it again with a screenshot adds the picture)."""
+        if note:
+            self.add_annotation(dup["id"], note)
+        shot = self._picture_thumb(dup["id"], picture) if picture and not dup["thumb_path"] else None
+        new_text = page_text if page_text and not dup["body_text"] else None
+        if shot or new_text:
+            with self.db.tx() as c:
+                if shot:
+                    c.execute("UPDATE items SET thumb_path = ?, width = ?, height = ? WHERE id = ?",
+                              (shot[1], shot[2], shot[3], dup["id"]))
+                if new_text:
+                    c.execute("UPDATE items SET body_text = ? WHERE id = ?", (new_text[:3000], dup["id"]))
+            self.embed_item(dup["id"], image=shot[0] if shot else None, auto_tag=True)
+        return SaveResult(self.get_item(dup["id"]), duplicate=True)
 
     def _picture_thumb(self, item_id: str, data: bytes):
         """Save a shared picture as an item's thumbnail: (image, path, width, height), or None."""
@@ -650,6 +665,10 @@ class Library:
 
 # ---------------------------------------------------------------------- helpers
 
+_SITE_NAMES = {"tiktok": "TikTok", "youtube": "YouTube", "x": "X", "github": "GitHub",
+               "artstation": "ArtStation", "google-photos": "Google Photos"}
+
+
 def _placeholder_link_title(it: dict) -> bool:
     """Sites that hide previews leave titles like "Instagram" or "instagram.com/p/Dg5…"."""
     if it.get("title_edited"):
@@ -676,8 +695,12 @@ def _summarize(text: str, limit: int = 220) -> str:
     return flat[:limit] + ("…" if len(flat) > limit else "")
 
 
+_HEIF_BRANDS = {b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"mif1", b"msf1", b"avif"}
+
+
 def _looks_like_image(data: bytes) -> bool:
-    return data[:3] == b"\xff\xd8\xff" or data[:8] == b"\x89PNG\r\n\x1a\n" or data[:4] == b"RIFF" or data[:3] == b"GIF"
+    return (data[:3] == b"\xff\xd8\xff" or data[:8] == b"\x89PNG\r\n\x1a\n" or data[:4] == b"RIFF"
+            or data[:3] == b"GIF" or (data[4:8] == b"ftyp" and data[8:12] in _HEIF_BRANDS))
 
 
 def _download_image(url: str) -> bytes:

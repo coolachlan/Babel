@@ -25,7 +25,8 @@ USER_AGENT = os.environ.get(
 
 TRACKING_PARAMS = re.compile(
     r"^(utm_.*|fbclid|gclid|dclid|mc_[a-z]+|igsh|igshid|si|feature|ref|ref_src|ref_url|"
-    r"s|t|share_id|_r|is_from_webapp|sender_device|wt\.mc_id|spm|mibextid)$",
+    r"s|t|share_id|_r|_t|web_id|is_from_webapp|sender_device|share_app_id|share_link_id|"
+    r"social_sharing|wt\.mc_id|spm|mibextid)$",
     re.I,
 )
 # Params that look like trackers but carry meaning on specific sites.
@@ -196,6 +197,88 @@ def _oembed(client: httpx.Client, prev: LinkPreview) -> None:
         prev.errors.append(f"oembed: {exc}")
 
 
+# Share buttons hand out short links that only redirect to the real page (reddit.com/r/x/s/…,
+# vm.tiktok.com, pin.it, a.co…). oEmbed endpoints and duplicate detection need the real one.
+_SHORT_HOSTS = {
+    "redd.it", "vm.tiktok.com", "vt.tiktok.com", "pin.it", "t.co", "spotify.link", "a.co", "amzn.to",
+    "amzn.eu", "bit.ly", "tinyurl.com", "ow.ly", "buff.ly", "lnkd.in", "goo.gl", "maps.app.goo.gl",
+    "on.soundcloud.com", "fb.me", "is.gd", "dub.sh", "share.google",
+}
+
+
+def is_share_link(url: str) -> bool:
+    parts = urlsplit(url)
+    host = re.sub(r"^(www\.|m\.)", "", (parts.hostname or "").lower())
+    return (host in _SHORT_HOSTS
+            or (host.endswith("reddit.com") and bool(re.match(r"/r/[^/]+/s/", parts.path)))
+            or (host.endswith("tiktok.com") and parts.path.startswith("/t/")))
+
+
+def resolve_share_link(client: httpx.Client, url: str, hops: int = 5) -> str:
+    """Follow a short link's redirects (without downloading the pages) to the real URL."""
+    for _ in range(hops):
+        try:
+            with client.stream("GET", url, follow_redirects=False) as r:
+                loc = r.headers.get("location")
+                if r.status_code not in (301, 302, 303, 307, 308) or not loc:
+                    return url
+        except httpx.HTTPError:
+            return url
+        url = urljoin(url, loc)
+        if not is_share_link(url):  # arrived: no need to touch the real page here
+            return url
+    return url
+
+
+def without_tracking(url: str) -> str:
+    """The URL minus share-tracking params, keeping its host as is."""
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    keep = next((v for k, v in KEEP_PARAMS.items() if host.endswith(k)), set())
+    query = [(k, v) for k, v in parse_qsl(parts.query) if k in keep or not TRACKING_PARAMS.match(k)]
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), ""))
+
+
+_REDDIT_POST = re.compile(r"https?://(?:www\.|old\.|new\.|np\.)?reddit\.com(/r/[^/]+/comments/[^?#]+)", re.I)
+_REDDIT_MEDIA = re.compile(r"https://(?:preview|i|external-preview)\.redd\.it/")
+
+
+def _reddit_post(client: httpx.Client, prev: LinkPreview) -> None:
+    """A Reddit post's picture and text, from Reddit's public embed page (what its oEmbed
+    embeds). The full page and the JSON API turn apps away; the embed doesn't."""
+    m = _REDDIT_POST.match(prev.url)
+    if not m:
+        return
+    try:
+        r = client.get("https://embed.reddit.com" + m.group(1))
+    except httpx.HTTPError as exc:
+        prev.errors.append(f"reddit embed: {type(exc).__name__}")
+        return
+    if r.status_code != 200:
+        prev.errors.append(f"reddit embed: HTTP {r.status_code}")
+        return
+    soup = BeautifulSoup(r.text, "html.parser")
+    if not prev.image_url:  # the post's own picture (or video poster); avatars live on other hosts
+        for tag in soup.find_all(["img", "faceplate-img", "shreddit-player", "shreddit-player-2", "video"]):
+            src = next((tag.get(a) for a in ("src", "poster", "preview")
+                        if _REDDIT_MEDIA.match(tag.get(a) or "")), None)
+            if src:
+                prev.image_url = src
+                break
+    body = soup.select_one("[id$=post-rtjson-content]") or soup.select_one(".md")
+    text = _clean(body.get_text(" ", strip=True), 2000) if body else ""
+    if text:
+        prev.description = prev.description or _clean(text, 300)
+        prev.body_text = _clean(f"{prev.body_text} {text}", 3000)
+
+
+def _author_from_url(prev: LinkPreview) -> None:
+    """TikTok no longer says anything about a video to apps, but its URL names the account."""
+    m = re.search(r"/@([A-Za-z0-9._]+)", urlsplit(prev.url).path)
+    if m and prev.source in ("tiktok", "threads", "youtube", "medium"):
+        prev.author = prev.author or f"@{m.group(1)}"
+
+
 def fetch_preview(url: str, timeout: float = 8.0) -> LinkPreview:
     canonical = normalize_url(url)
     if not re.match(r"^https?://", url.strip(), re.I):
@@ -204,36 +287,68 @@ def fetch_preview(url: str, timeout: float = 8.0) -> LinkPreview:
                        source=detect_source(urlsplit(canonical).hostname or ""))
     headers = {"User-Agent": USER_AGENT, "Accept-Language": "en-US,en;q=0.8"}
     with httpx.Client(follow_redirects=True, timeout=timeout, headers=headers) as client:
+        if is_share_link(prev.url):
+            real = resolve_share_link(client, prev.url)
+            if real != prev.url:
+                try:
+                    prev.canonical_url = normalize_url(real)
+                    prev.url = without_tracking(real)
+                    prev.source = detect_source(urlsplit(prev.canonical_url).hostname or "")
+                except ValueError:
+                    pass
         _oembed(client, prev)
-        try:
-            r = client.get(prev.url)
-            ctype = r.headers.get("content-type", "")
-            if r.status_code < 400 and "html" in ctype:
-                _parse_html(prev, r.text, str(r.url))
-            elif r.status_code < 400 and ctype.startswith("image/"):
-                prev.image_url = str(r.url)
-            else:
-                prev.errors.append(f"page: HTTP {r.status_code}")
-        except Exception as exc:
-            prev.errors.append(f"page: {type(exc).__name__}")
+        if prev.source == "reddit":
+            _reddit_post(client, prev)  # Reddit's own page is an empty shell for apps; skip it
+        else:
+            try:
+                r = client.get(prev.url)
+                ctype = r.headers.get("content-type", "")
+                if r.status_code < 400 and "html" in ctype:
+                    _parse_html(prev, r.text, str(r.url))
+                elif r.status_code < 400 and ctype.startswith("image/"):
+                    prev.image_url = str(r.url)
+                else:
+                    prev.errors.append(f"page: HTTP {r.status_code}")
+            except Exception as exc:
+                prev.errors.append(f"page: {type(exc).__name__}")
+    _author_from_url(prev)
     if not prev.title:
-        prev.title = title_from_url(canonical) or ""
+        prev.title = title_from_url(prev.canonical_url) or ""
     if not prev.title:
-        parts = urlsplit(canonical)
+        parts = urlsplit(prev.canonical_url)
         prev.title = (parts.hostname or "") + (parts.path if parts.path != "/" else "")
     return prev
 
 
+def _json_ld_image(d: dict) -> str | None:
+    img = d.get("image") or d.get("thumbnailUrl")
+    if isinstance(img, list):
+        img = img[0] if img else None
+    if isinstance(img, dict):
+        img = img.get("url") or img.get("contentUrl")
+    return img if isinstance(img, str) and img.strip() else None
+
+
 def _parse_html(prev: LinkPreview, html: str, final_url: str) -> None:
     soup = BeautifulSoup(html, "html.parser")
+    raw_title = _meta(soup, "og:title", "twitter:title") or (soup.title.string if soup.title else "")
+    if raw_title and not _real_title(raw_title):
+        # A login/bot wall or an app shell ("Instagram", "Just a moment..."): its description and
+        # picture are the site's, not the content's, so take nothing from it.
+        prev.errors.append(f"page: shell ({_clean(raw_title, 40)})")
+        return
     prev.title = prev.title or _real_title(_meta(soup, "og:title", "twitter:title")) \
         or _real_title(soup.title.string if soup.title else "") or ""
     prev.description = _clean(
-        _meta(soup, "og:description", "twitter:description", "description"), 1000)
+        _meta(soup, "og:description", "twitter:description", "description"), 1000) or prev.description
     prev.site_name = _meta(soup, "og:site_name") or prev.site_name
     prev.author = prev.author or _meta(soup, "author", "article:author")
     prev.published = _meta(soup, "article:published_time", "og:published_time")
     img = _meta(soup, "og:image:secure_url", "og:image", "twitter:image", "twitter:image:src")
+    if not img:  # older conventions some sites still use instead of OpenGraph
+        link = (soup.find("link", rel="image_src") or soup.find(attrs={"itemprop": "image"})
+                or soup.find("img", id="landingImage"))  # Amazon's product photo
+        img = link and (link.get("href") or link.get("content") or link.get("data-old-hires") or link.get("src"))
     if img and not prev.image_url:
         prev.image_url = urljoin(final_url, img)
 
@@ -245,6 +360,8 @@ def _parse_html(prev: LinkPreview, html: str, final_url: str) -> None:
         if any(x in ("Recipe", "Article", "NewsArticle", "BlogPosting", "Product", "JobPosting",
                      "VideoObject", "CreativeWork", "HowTo") for x in types):
             prev.title = prev.title or _clean(d.get("name") or d.get("headline"), 300)
+            if not prev.image_url and _json_ld_image(d):
+                prev.image_url = urljoin(final_url, _json_ld_image(d))
             if d.get("description"):
                 extra.append(_clean(str(d["description"]), 600))
             for key in ("recipeIngredient", "keywords", "recipeCategory", "recipeCuisine"):
@@ -261,3 +378,7 @@ def _parse_html(prev: LinkPreview, html: str, final_url: str) -> None:
     paras = [p.get_text(" ", strip=True) for p in root.find_all(["h1", "h2", "h3", "p", "li"])]
     text = " ".join(p for p in paras if len(p) > 30)
     prev.body_text = _clean(" ".join(extra + [prev.body_text, text]), 3000)
+    if not prev.description:  # no summary given: the page's first real paragraph is usually one
+        first = next((p.get_text(" ", strip=True) for p in root.find_all("p")
+                      if len(p.get_text(strip=True)) >= 80), "")
+        prev.description = _clean(first, 300) + ("…" if len(_clean(first, 10_000)) > 300 else "")

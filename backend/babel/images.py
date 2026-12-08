@@ -14,6 +14,13 @@ READING_MAX = 1600    # detail view; originals are not kept
 
 Image.MAX_IMAGE_PIXELS = 80_000_000
 
+try:  # iPhone photos are HEIC; Babel still works without this, minus those
+    from pillow_heif import register_heif_opener
+
+    register_heif_opener()
+except ImportError:
+    pass
+
 
 def open_image(data: bytes) -> Image.Image:
     im = Image.open(io.BytesIO(data))

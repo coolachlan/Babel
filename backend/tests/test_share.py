@@ -141,3 +141,56 @@ def test_share_full_size_pictures_however_shortcuts_sends_them(lib):
         assert r.status_code == 200, (name, filename, r.text)
         saved = r.json()["saved"]
         assert saved and saved[0]["item"]["kind"] == "image", (name, filename, r.json())
+
+
+def test_share_iphone_heic_photo(lib):
+    """iPhone photos are HEIC. They save as pictures however they arrive, and binary data that
+    isn't a picture Babel knows is refused rather than saved as a garbage note."""
+    pillow_heif = pytest.importorskip("pillow_heif")
+    auth = {"Authorization": f"Bearer {CODE}"}
+    buf = io.BytesIO()
+    pillow_heif.from_pillow(Image.new("RGB", (64, 48), (30, 160, 90))).save(buf, format="HEIF")
+    heic = buf.getvalue()
+
+    r = phone().post("/api/share", headers=auth, files=[("files", ("IMG_0001.HEIC", heic, "image/heic"))])
+    assert r.status_code == 200, r.text
+    assert r.json()["saved"][0]["item"]["kind"] == "image", r.json()
+
+    def as_plain_field(name: str, data: bytes):
+        b = "babel-test"
+        body = f'--{b}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n'.encode() + data + f"\r\n--{b}--\r\n".encode()
+        return phone().post("/api/share", content=body,
+                            headers={**auth, "Content-Type": f"multipart/form-data; boundary={b}"})
+
+    buf = io.BytesIO()
+    pillow_heif.from_pillow(Image.new("RGB", (64, 48), (200, 160, 90))).save(buf, format="HEIF")
+    r = as_plain_field("text", buf.getvalue())
+    assert r.json()["saved"][0]["item"]["kind"] == "image", r.json()
+
+    r = as_plain_field("text", b"\x00\x01\x02 not a picture " * 20)
+    assert not r.json()["saved"] and r.json()["message"] == "Babel couldn't save that.", r.json()
+
+
+def test_share_link_and_the_post_it_leads_to_are_one_item(lib, monkeypatch):
+    from babel import library as library_mod
+    from babel.linkpreview import LinkPreview, normalize_url
+
+    post = "https://www.reddit.com/r/drumcorps/comments/1yf2cmi/gh_attends/"
+
+    def preview(url):  # a share link resolves to the post, as fetch_preview does
+        real = post if "/s/" in url else url
+        return LinkPreview(url=real, canonical_url=normalize_url(real), source="reddit", title="GH Attends")
+
+    monkeypatch.setattr(library_mod, "fetch_preview", preview)
+    first = lib.add_link(post)
+    again = lib.add_link("https://www.reddit.com/r/drumcorps/s/YgQ4dX9spo", note="saw this twice")
+    assert again.duplicate and again.item["id"] == first.item["id"]
+    assert again.item["annotations"][0]["body"] == "saw this twice"
+
+    def tiktok(url):
+        return LinkPreview(url=url, canonical_url=normalize_url(url), source="tiktok",
+                           title="tiktok.com/@scout2015/video/671", author="@scout2015")
+
+    monkeypatch.setattr(library_mod, "fetch_preview", tiktok)
+    it = lib.add_link("https://www.tiktok.com/@scout2015/video/671").item
+    assert it["display_title"] == "TikTok by @scout2015"

@@ -104,16 +104,16 @@ errors when there's no screenshot, remove this step again.
 ## 3. Optional: "Save Photo to Babel"
 
 Do this one as a separate shortcut. It's simpler than branching inside one shortcut, and
-Photos only offers shortcuts that accept images. Babel can't read HEIC yet, so the shortcut
-converts photos to JPEG first.
+Photos only offers shortcuts that accept images. Babel reads iPhone photos (HEIC) as they are,
+so there's nothing to convert.
 
 1. Long-press **Save to Babel** → **Duplicate**, and rename the copy **Save Photo to Babel**.
 2. At the top, change the input types to **Images** only.
-3. Before **Get Contents of URL**, add **Convert Image**: convert **Shortcut Input** to
-   **JPEG**.
-4. Delete **Find Photos**. In **Get Contents of URL**, delete the `text` and `screenshot`
-   fields. Add a **File** field named `files` and set it to **Converted Image**. Keep the `note`
-   field.
+3. Delete **Adjust Date** and **Find Photos**.
+4. In **Get Contents of URL**, delete the `text` and `screenshot` fields. Add a **File** field
+   named `files` and set it to **Shortcut Input**. Keep the `note` field.
+
+If you already added a **Convert Image** step to JPEG, that's fine too.
 
 Share one photo at a time.
 

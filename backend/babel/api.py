@@ -187,10 +187,12 @@ SHARE_MAX_PART = 40 * 1024 * 1024
 
 async def _text_or_picture(value) -> tuple[str | None, bytes | None]:
     """Split a share-form value into text or picture bytes. iOS Shortcuts may send a picture as a
-    plain field with no filename (it then arrives latin-1 decoded), or put a photo in `text`."""
+    plain field with no filename (it then arrives latin-1 decoded), or put a photo in `text`.
+    Anything binary counts as a picture, so an unknown format gets "can't read" rather than being
+    saved as a note full of garbage."""
     if isinstance(value, StarletteUploadFile):
         data = await value.read()
-        if data and not _looks_like_image(data):
+        if data and not _looks_like_image(data) and b"\x00" not in data[:4096]:
             try:
                 return data.decode("utf-8").strip() or None, None
             except UnicodeDecodeError:
@@ -201,8 +203,8 @@ async def _text_or_picture(value) -> tuple[str | None, bytes | None]:
             try:
                 raw = value.encode("latin-1")
             except UnicodeEncodeError:
-                raw = b""
-            if _looks_like_image(raw):
+                raw = b""  # characters beyond latin-1: real text
+            if raw and (_looks_like_image(raw) or b"\x00" in raw[:4096]):
                 return None, raw
         return value.strip() or None, None
     return None, None

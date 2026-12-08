@@ -15,4 +15,6 @@ transformers>=4.57
 # Reading text in screenshots (local, models bundled; Babel works without them, minus that feature)
 rapidocr_onnxruntime>=1.2.3
 wordninja>=2.0
+# iPhone photos (HEIC); without it Babel says it can't read them
+pillow-heif>=0.18
 pytest>=8.3

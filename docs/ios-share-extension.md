@@ -126,8 +126,9 @@ Send a `multipart/form-data` request. Every field is optional, but send at least
 | `screenshot` | One image of what was on screen when sharing (e.g. the reel). It becomes the link's picture, tags and title when the site gives no preview (Instagram without a login). With no link, it's saved as a picture. An empty field is ignored. |
 | `screen_text` | Text read off that screenshot (iOS Live Text). It's searchable with the link. |
 
-**Send images as JPEG.** iPhone photos are often HEIC, which Babel can't read yet. Converting
-with `UIImage(...).jpegData(compressionQuality: 0.85)` handles this.
+**Images:** Babel reads JPEG, PNG and iPhone HEIC photos (HEIC needs `pillow-heif`, which is in
+`requirements.txt`). Re-encoding with `UIImage(...).jpegData(compressionQuality: 0.85)` still
+works, and keeps the extension safe on a Babel that's missing that package.
 
 ### Try it from a terminal before writing any Swift
 
