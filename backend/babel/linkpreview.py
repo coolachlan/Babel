@@ -127,11 +127,54 @@ def _clean(s: str | None, limit: int) -> str:
     return re.sub(r"\s+", " ", s or "").strip()[:limit]
 
 
+# Page titles that mean "this is the site's empty shell / a login or bot wall", not the content.
+# Reddit, for example, answers automated page fetches with a bare page titled "Reddit".
+_SHELL_TITLES = {
+    "reddit", "reddit - dive into anything", "instagram", "tiktok", "tiktok - make your day", "x",
+    "twitter", "pinterest", "facebook", "threads", "log in", "login", "sign in", "just a moment...",
+    "access denied", "attention required!", "please wait for verification", "blocked",
+}
+
+
+def _real_title(s: str | None) -> str | None:
+    s = _clean(s, 300)
+    return s if s and s.lower() not in _SHELL_TITLES else None
+
+
+def title_from_url(url: str) -> str | None:
+    """Many links carry the post title in the URL itself (Reddit, blogs, news): use it as a last
+    resort when the page won't tell us, e.g. /comments/1yf/atm_wont_accept_this_bill/ ->
+    'Atm wont accept this bill'."""
+    best = ""
+    for seg in urlsplit(url).path.split("/"):
+        words = [w for w in re.split(r"[-_+]+", seg) if w]
+        if len(words) >= 3 and sum(c.isalpha() for c in seg) > len(seg) / 2 and len(seg) > len(best):
+            best = seg
+    if not best:
+        return None
+    text = re.sub(r"\.(html?|php|aspx?)$", "", " ".join(w for w in re.split(r"[-_+]+", best) if w))
+    return text[:1].upper() + text[1:]
+
+
+def _reddit_extras(prev: LinkPreview, embed_html: str) -> None:
+    """Reddit's oEmbed is the one door it leaves open to apps: title and author, plus the
+    subreddit inside the embed HTML. (It doesn't include the post's image.)"""
+    m = re.search(r'href="https://www\.reddit\.com/r/([^/"]+)/?"', embed_html)
+    if m:
+        prev.site_name = f"r/{m.group(1)}"
+    if prev.author and not prev.author.startswith("u/"):
+        prev.author = f"u/{prev.author}"
+    where = f" in {prev.site_name}" if prev.site_name else ""
+    by = f" by {prev.author}" if prev.author else ""
+    prev.body_text = _clean(f"Reddit post{where}{by}. {prev.body_text}", 3000)
+
+
 def _oembed(client: httpx.Client, prev: LinkPreview) -> None:
     endpoints = {
         "youtube": "https://www.youtube.com/oembed",
         "tiktok": "https://www.tiktok.com/oembed",
         "x": "https://publish.twitter.com/oembed",
+        "reddit": "https://www.reddit.com/oembed",
     }
     ep = endpoints.get(prev.source)
     if not ep:
@@ -140,11 +183,15 @@ def _oembed(client: httpx.Client, prev: LinkPreview) -> None:
         r = client.get(ep, params={"url": prev.url, "format": "json"})
         if r.status_code == 200:
             d = r.json()
-            prev.title = prev.title or _clean(d.get("title"), 300)
+            prev.title = prev.title or _real_title(d.get("title")) or ""
             prev.author = prev.author or d.get("author_name")
             prev.image_url = prev.image_url or d.get("thumbnail_url")
             if prev.source == "x" and d.get("html"):  # tweet text lives in the embed HTML
                 prev.body_text = _clean(BeautifulSoup(d["html"], "html.parser").get_text(" "), 2000)
+            if prev.source == "reddit":
+                _reddit_extras(prev, d.get("html") or "")
+        else:
+            prev.errors.append(f"oembed: HTTP {r.status_code}")
     except Exception as exc:
         prev.errors.append(f"oembed: {exc}")
 
@@ -170,6 +217,8 @@ def fetch_preview(url: str, timeout: float = 8.0) -> LinkPreview:
         except Exception as exc:
             prev.errors.append(f"page: {type(exc).__name__}")
     if not prev.title:
+        prev.title = title_from_url(canonical) or ""
+    if not prev.title:
         parts = urlsplit(canonical)
         prev.title = (parts.hostname or "") + (parts.path if parts.path != "/" else "")
     return prev
@@ -177,8 +226,8 @@ def fetch_preview(url: str, timeout: float = 8.0) -> LinkPreview:
 
 def _parse_html(prev: LinkPreview, html: str, final_url: str) -> None:
     soup = BeautifulSoup(html, "html.parser")
-    prev.title = prev.title or _clean(
-        _meta(soup, "og:title", "twitter:title") or (soup.title.string if soup.title else ""), 300)
+    prev.title = prev.title or _real_title(_meta(soup, "og:title", "twitter:title")) \
+        or _real_title(soup.title.string if soup.title else "") or ""
     prev.description = _clean(
         _meta(soup, "og:description", "twitter:description", "description"), 1000)
     prev.site_name = _meta(soup, "og:site_name") or prev.site_name
