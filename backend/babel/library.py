@@ -11,6 +11,7 @@ import re
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpx
 import numpy as np
@@ -148,6 +149,15 @@ class Library:
     @staticmethod
     def display_title(it: dict) -> str:
         """Camera filenames like IMG_2041 mean nothing; show what's in the picture instead."""
+        if it["kind"] == "link" and _placeholder_link_title(it):
+            # e.g. Instagram without a login just says "Instagram": use the picture, then the note
+            tags = [t["tag"] for t in it["tags"] if t["tag"] != "screenshot"][:3]
+            site = it.get("site_name") or ("Link" if it["source"] == "web" else it["source"].capitalize())
+            if tags and it.get("thumb_path"):
+                return f"{site}: {', '.join(tags)}"
+            notes = it.get("annotations") or []
+            if notes:
+                return f"{site}: {_first_line(notes[0]['body'])}"
         if it["kind"] != "image" or is_meaningful_title(it["title"]) or it.get("title_edited"):
             return it["title"] or it.get("url") or "Untitled"
         if it["description_edited"] and it["description"]:
@@ -187,17 +197,35 @@ class Library:
                                description=_summarize(text))
         return self._finish(item_id, note)
 
-    def add_link(self, url: str, note: str | None = None) -> SaveResult:
+    def add_link(self, url: str, note: str | None = None, picture: bytes | None = None,
+                 page_text: str | None = None) -> SaveResult:
+        """Save a link with its preview. `picture` (e.g. a phone screenshot of the reel) stands in
+        when the site gives Babel no preview image, as Instagram usually does without a login.
+        `page_text` is text read off that screenshot; it's searchable like page text."""
         canonical = normalize_url(url)
-        dup = self.db.one("SELECT id FROM items WHERE canonical_url = ? AND deleted_at IS NULL", (canonical,))
+        page_text = re.sub(r"\s+", " ", page_text or "").strip()
+        dup = self.db.one("SELECT id, thumb_path, body_text FROM items WHERE canonical_url = ? AND deleted_at IS NULL",
+                          (canonical,))
         if dup:
             if note:
                 self.add_annotation(dup["id"], note)
+            # Sharing it again with a screenshot fills in what the first save was missing.
+            shot = self._picture_thumb(dup["id"], picture) if picture and not dup["thumb_path"] else None
+            new_text = page_text if page_text and not dup["body_text"] else None
+            if shot or new_text:
+                with self.db.tx() as c:
+                    if shot:
+                        c.execute("UPDATE items SET thumb_path = ?, width = ?, height = ? WHERE id = ?",
+                                  (shot[1], shot[2], shot[3], dup["id"]))
+                    if new_text:
+                        c.execute("UPDATE items SET body_text = ? WHERE id = ?", (new_text[:3000], dup["id"]))
+                self.embed_item(dup["id"], image=shot[0] if shot else None, auto_tag=True)
             return SaveResult(self.get_item(dup["id"]), duplicate=True)
         prev = fetch_preview(url)
         item_id = new_id()
         thumb_path = image_path = None
         width = height = None
+        shot_image = None
         if prev.image_url:
             try:
                 data = _download_image(prev.image_url)
@@ -206,6 +234,12 @@ class Library:
                 width, height = img.save_webp(im, img.THUMB_MAX, self.settings.media_dir / thumb_path, 80)
             except Exception as exc:
                 log.info("No thumbnail for %s: %s", url, exc)
+        if not thumb_path and picture:
+            shot = self._picture_thumb(item_id, picture)
+            if shot:
+                shot_image, thumb_path, width, height = shot
+        if page_text:
+            prev.body_text = f"{prev.body_text} {page_text}".strip()[:3000]
         published = None
         if prev.published:
             try:
@@ -216,7 +250,18 @@ class Library:
                      body_text=prev.body_text, url=prev.url, canonical_url=canonical, source=prev.source,
                      site_name=prev.site_name, author=prev.author, thumb_path=thumb_path,
                      image_path=image_path, width=width, height=height, source_date=published)
-        return self._finish(item_id, note)
+        return self._finish(item_id, note, image=shot_image)
+
+    def _picture_thumb(self, item_id: str, data: bytes):
+        """Save a shared picture as an item's thumbnail: (image, path, width, height), or None."""
+        try:
+            im = img.open_image(data)
+        except Exception as exc:
+            log.info("Couldn't read the shared picture for %s: %s", item_id, exc)
+            return None
+        path = f"thumbs/{item_id}.webp"
+        w, h = img.save_webp(im, img.THUMB_MAX, self.settings.media_dir / path, 80)
+        return im, path, w, h
 
     def add_file(self, filename: str, data: bytes, note: str | None = None) -> SaveResult:
         ext = Path(filename).suffix.lower()
@@ -288,7 +333,10 @@ class Library:
             if not (title or text):
                 return None  # nothing but pixels: rely on the image vector
             return Doc(text=text or title, title=title or None)
-        parts = [it["description"], it["body_text"][:2000], notes,
+        # A "Looks like: ..." description is generated from the picture's own tags; embedding it
+        # as text would just echo the image vector back, so leave it out.
+        desc = "" if _generated_link_description(it) else it["description"]
+        parts = [desc, it["body_text"][:2000], notes,
                  f"Saved from {it['site_name'] or it['source']}" if it["kind"] == "link" else "",
                  f"by {it['author']}" if it.get("author") else "", user_tags]
         return Doc(text=" ".join(p for p in parts if p) or it["title"], title=it["title"] or None)
@@ -336,6 +384,9 @@ class Library:
             if text:  # lead with what the picture says; keep "Looks like" for what it shows
                 looks = desc if tags else ""
                 desc = f"Text in it: “{text.snippet()}”" + (f"\n{looks}" if looks else "")
+        elif (it["kind"] == "link" and "image" in vecs and tags
+              and (not desc or _generated_link_description(it))):
+            desc = describe_image([t["tag"] for t in tags if t["tag"] != "screenshot"])
         with self.db.tx() as c:
             c.execute("UPDATE items SET tags = ?, description = ? WHERE id = ?",
                       (json.dumps(tags), desc, it["id"]))
@@ -598,6 +649,22 @@ class Library:
 
 
 # ---------------------------------------------------------------------- helpers
+
+def _placeholder_link_title(it: dict) -> bool:
+    """Sites that hide previews leave titles like "Instagram" or "instagram.com/p/Dg5…"."""
+    if it.get("title_edited"):
+        return False
+    title = (it["title"] or "").strip().lower()
+    host = urlsplit(it.get("canonical_url") or "").hostname or ""
+    return (not is_meaningful_title(it["title"] or "")
+            or title in {(it.get("site_name") or "").lower(), it["source"]}
+            or bool(host) and title.startswith(host))
+
+
+def _generated_link_description(it: dict) -> bool:
+    return (it["kind"] == "link" and not it["description_edited"]
+            and (it["description"] or "").startswith("Looks like: "))
+
 
 def _first_line(text: str, limit: int = 80) -> str:
     line = text.strip().splitlines()[0] if text.strip() else "Note"

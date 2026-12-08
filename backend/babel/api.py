@@ -13,12 +13,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from .access import code_ok, is_local, share_code
 from .config import REPO_ROOT, settings
 from .db import Database
 from .embedder import embedder_status, load_embedder
-from .library import Library, NotFound, SaveResult
+from .library import Library, NotFound, SaveResult, _looks_like_image
 from .search import SearchEngine, parse_query
 from .starmap import StarMap
 
@@ -180,12 +181,56 @@ async def upload(files: list[UploadFile] = File(...), note: str | None = Form(No
 _URL_RE = re.compile(r"https?://[^\s<>\"']+")
 
 
+# Phone screenshots are 3-6 MB; Starlette's default limit for a form field is 1 MB.
+SHARE_MAX_PART = 40 * 1024 * 1024
+
+
+async def _text_or_picture(value) -> tuple[str | None, bytes | None]:
+    """Split a share-form value into text or picture bytes. iOS Shortcuts may send a picture as a
+    plain field with no filename (it then arrives latin-1 decoded), or put a photo in `text`."""
+    if isinstance(value, StarletteUploadFile):
+        data = await value.read()
+        if data and not _looks_like_image(data):
+            try:
+                return data.decode("utf-8").strip() or None, None
+            except UnicodeDecodeError:
+                pass
+        return None, data or None
+    if isinstance(value, str):
+        if len(value) > 64:
+            try:
+                raw = value.encode("latin-1")
+            except UnicodeEncodeError:
+                raw = b""
+            if _looks_like_image(raw):
+                return None, raw
+        return value.strip() or None, None
+    return None, None
+
+
 @app.post("/api/share")
-async def share(url: str | None = Form(None), text: str | None = Form(None), note: str | None = Form(None),
-                files: list[UploadFile] | None = File(None)):
+async def share(request: Request):
     """One door for the phone share sheet: send whatever the other app shared and Babel works out
-    what it is. Links inside shared text (e.g. "Check out this video https://...") are saved as links."""
-    note = (note or "").strip() or None
+    what it is. Form fields (all optional; see docs/ios-share-extension.md):
+
+    url, text, note, files (images), screenshot (a picture of what was on screen, e.g. the reel:
+    it becomes the link's picture when the site gives no preview), screen_text (text read off it).
+    Links inside shared text (e.g. "Check out this video https://...") are saved as links. The form
+    is parsed here, not by FastAPI, so full-size phone pictures fit."""
+    form = await request.form(max_part_size=SHARE_MAX_PART)
+    url, _ = await _text_or_picture(form.get("url"))
+    note, _ = await _text_or_picture(form.get("note"))
+    screen_text, _ = await _text_or_picture(form.get("screen_text"))
+    text, text_picture = await _text_or_picture(form.get("text"))
+    _, picture = await _text_or_picture(form.get("screenshot"))
+    files: list[tuple[str, bytes]] = [("shared.jpg", text_picture)] if text_picture else []
+    for f in form.getlist("files"):
+        if isinstance(f, StarletteUploadFile):
+            data = await f.read()
+            if data:
+                files.append((f.filename or "shared.jpg", data))
+        elif (pic := (await _text_or_picture(f))[1]):
+            files.append(("shared.jpg", pic))
     saved, errors = [], []
     if not url and text:
         m = _URL_RE.search(text)
@@ -193,16 +238,22 @@ async def share(url: str | None = Form(None), text: str | None = Form(None), not
             url, text = m.group(0).rstrip(".,);]"), None
     try:
         if url:
-            saved.append(_saved(lib().add_link(url.strip(), note=note)))
+            saved.append(_saved(lib().add_link(url.strip(), note=note, picture=picture, page_text=screen_text)))
+            picture = None
         elif text and text.strip():
             saved.append(_saved(lib().add_text(text, note=note)))
     except ValueError as exc:
         errors.append({"filename": None, "error": str(exc)})
-    for f in files or []:
+    if picture:  # a screenshot with no link is just a picture
         try:
-            saved.append(_saved(lib().add_file(f.filename or "shared.jpg", await f.read(), note=note)))
+            saved.append(_saved(lib().add_file("Screenshot.png", picture, note=note)))
         except ValueError as exc:
-            errors.append({"filename": f.filename, "error": str(exc)})
+            errors.append({"filename": "screenshot", "error": str(exc)})
+    for filename, data in files:
+        try:
+            saved.append(_saved(lib().add_file(filename, data, note=note)))
+        except ValueError as exc:
+            errors.append({"filename": filename, "error": str(exc)})
     if not saved and not errors:
         raise HTTPException(400, "Nothing to save: send a url, text or files")
 

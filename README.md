@@ -58,7 +58,8 @@ back to this automatically and the sidebar says "Practice mode".
 `backend\run.py --lan` also listens on the Wi-Fi network and prints the laptop's address plus a
 share code. Requests from other devices must send `Authorization: Bearer <code>`; requests from
 the laptop itself don't need it. Phones save through `POST /api/share`. The iPhone share extension
-handoff is in [docs/ios-share-extension.md](docs/ios-share-extension.md).
+handoff is in [docs/ios-share-extension.md](docs/ios-share-extension.md). No Xcode? A share-sheet
+Shortcut calls the same endpoint: see [docs/ios-shortcut.md](docs/ios-shortcut.md).
 
 ## Tests & retrieval eval
 

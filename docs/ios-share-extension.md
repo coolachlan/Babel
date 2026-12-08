@@ -8,6 +8,9 @@ suggestions). The extension only forwards what was shared.
 The paid developer account is not needed. With a free account, the app expires 7 days after
 you install it, so reinstall it from Xcode shortly before the demo.
 
+**No Xcode yet?** [ios-shortcut.md](ios-shortcut.md) does the same job with an iOS Shortcut
+that calls the same endpoint. It's a good way to check the network and the share code first.
+
 ---
 
 ## 0. Start here: context
@@ -120,6 +123,8 @@ Send a `multipart/form-data` request. Every field is optional, but send at least
 | `text`  | Shared plain text. If it contains a link (e.g. TikTok's "Check out this video https://…"), Babel saves the link. |
 | `note`  | What the user typed in the share sheet ("why I saved this"). Optional. |
 | `files` | One part per image, JPEG. Repeat the field name for several images. |
+| `screenshot` | One image of what was on screen when sharing (e.g. the reel). It becomes the link's picture, tags and title when the site gives no preview (Instagram without a login). With no link, it's saved as a picture. An empty field is ignored. |
+| `screen_text` | Text read off that screenshot (iOS Live Text). It's searchable with the link. |
 
 **Send images as JPEG.** iPhone photos are often HEIC, which Babel can't read yet. Converting
 with `UIImage(...).jpegData(compressionQuality: 0.85)` handles this.

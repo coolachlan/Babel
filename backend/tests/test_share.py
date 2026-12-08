@@ -59,7 +59,7 @@ def test_share_text_image_and_link_in_text(lib, monkeypatch):
 
     seen = {}
 
-    def fake_add_link(url, note=None):  # no network in tests
+    def fake_add_link(url, note=None, **_):  # no network in tests
         seen["url"] = url
         return lib.add_text("pretend page for " + url)
 
@@ -70,3 +70,74 @@ def test_share_text_image_and_link_in_text(lib, monkeypatch):
     assert seen["url"] == "https://vm.tiktok.com/ZMabc123/"
 
     assert phone().post("/api/share", data={}, headers=auth).status_code == 400
+
+
+def test_share_link_with_screenshot(lib, monkeypatch):
+    """Instagram gives a logged-out client no preview, so the phone's screenshot becomes the link's
+    picture, text read off it becomes searchable, and the card gets a real title."""
+    from babel import library as library_mod
+    from babel.linkpreview import LinkPreview, normalize_url
+
+    def blocked(url):  # what Instagram returns without a login
+        return LinkPreview(url=url, canonical_url=normalize_url(url), source="instagram", title="Instagram")
+
+    monkeypatch.setattr(library_mod, "fetch_preview", blocked)
+    auth = {"Authorization": f"Bearer {CODE}"}
+    buf = io.BytesIO()
+    Image.new("RGB", (90, 195), (120, 40, 160)).save(buf, "PNG")
+    shot = ("files", ("IMG_0042.PNG", buf.getvalue(), "image/png"))
+
+    r = phone().post("/api/share", headers=auth, files=[("screenshot", shot[1])],
+                     data={"text": "https://www.instagram.com/reel/ABC123/?igsh=xyz", "note": "purple fish shirt",
+                           "screen_text": "fishfan.club  This shirt is everything\nOriginal audio"})
+    assert r.status_code == 200, r.text
+    saved = r.json()["saved"]
+    assert len(saved) == 1  # one link with a picture, not a link plus a separate image
+    it = saved[0]["item"]
+    assert it["kind"] == "link" and it["thumb_url"]
+    assert "This shirt is everything Original audio" in it["body_text"]
+    assert it["display_title"].startswith("Instagram: ") and it["display_title"] != "Instagram: "
+
+    # No screenshot taken: the Shortcut sends an empty field, which is ignored.
+    r = phone().post("/api/share", headers=auth,
+                     data={"text": "https://www.instagram.com/p/NOSHOT/", "screenshot": ""})
+    assert r.status_code == 200, r.text
+    first = r.json()["saved"][0]["item"]
+    assert first["thumb_url"] is None and first["display_title"] == "Instagram"
+
+    # Sharing it again with a screenshot fills in the missing picture.
+    r = phone().post("/api/share", headers=auth, files=[("screenshot", shot[1])],
+                     data={"text": "https://www.instagram.com/p/NOSHOT/"})
+    again = r.json()["saved"][0]
+    assert again["duplicate"] and again["item"]["id"] == first["id"] and again["item"]["thumb_url"]
+
+    # A screenshot with no link is saved as a picture.
+    r = phone().post("/api/share", headers=auth, files=[("screenshot", shot[1])])
+    assert r.status_code == 200, r.text
+    assert r.json()["saved"][0]["item"]["kind"] == "image"
+
+
+def test_share_full_size_pictures_however_shortcuts_sends_them(lib):
+    """Phone screenshots are several MB, and Shortcuts may send a picture as a plain field (no
+    filename) or put a shared photo in `text`. None of that should be a 400."""
+    import numpy as np
+
+    auth = {"Authorization": f"Bearer {CODE}"}
+    buf = io.BytesIO()
+    Image.fromarray(np.random.default_rng(1).integers(0, 255, (1400, 1000, 3), dtype=np.uint8)).save(buf, "PNG")
+    big = buf.getvalue()
+    assert len(big) > 2 * 1024 * 1024
+
+    def post(name: str, filename: str | None, data: bytes):
+        b = "babel-test"
+        disp = f'form-data; name="{name}"' + (f'; filename="{filename}"' if filename else "")
+        body = (f"--{b}\r\nContent-Disposition: {disp}\r\nContent-Type: image/png\r\n\r\n".encode() + data
+                + f"\r\n--{b}--\r\n".encode())
+        return phone().post("/api/share", content=body,
+                            headers={**auth, "Content-Type": f"multipart/form-data; boundary={b}"})
+
+    for name, filename in [("screenshot", "IMG_0001.PNG"), ("screenshot", None), ("files", None), ("text", None)]:
+        r = post(name, filename, big)
+        assert r.status_code == 200, (name, filename, r.text)
+        saved = r.json()["saved"]
+        assert saved and saved[0]["item"]["kind"] == "image", (name, filename, r.json())

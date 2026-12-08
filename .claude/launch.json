@@ -8,6 +8,12 @@
       "port": 8000
     },
     {
+      "name": "babel-backend-mac-lan",
+      "runtimeExecutable": "backend/.venv/bin/python",
+      "runtimeArgs": ["backend/run.py", "--lan"],
+      "port": 8000
+    },
+    {
       "name": "babel-frontend",
       "runtimeExecutable": "npm",
       "runtimeArgs": ["--prefix", "frontend", "run", "dev"],
