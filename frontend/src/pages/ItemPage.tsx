@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { api, type Item } from '../api'
+import { api, type ImageText, type Item } from '../api'
 import { Icon } from '../components/Icon'
 import { ItemCard } from '../components/ItemCard'
 import { MoleSays } from '../components/Mole'
@@ -121,6 +121,7 @@ function ItemDetail({ item }: { item: Item }) {
 
           <EditableDescription item={item} onSaved={refresh} />
           {item.kind === 'text' && <div className="note-body">{item.body_text}</div>}
+          {item.image_text && item.image_text.lines.length > 0 && <TextInPicture text={item.image_text} />}
           <TagEditor item={item} onSaved={refresh} />
 
           <div className="panel">
@@ -320,12 +321,26 @@ function EditableDescription({ item, onSaved }: { item: Item; onSaved: () => voi
           <button className="link-btn" onClick={() => (setV(item.description), setEditing(true))}>
             <Icon name="edit" size={14} /> Edit description
           </button>
-          {item.kind === 'image' && !item.description_edited && (
+          {item.kind === 'image' && !item.description_edited && !item.image_text?.main && (
             <p className="hint">Tip: describing who or what is in a photo (“Joseph at the beach”) makes it easier to find.</p>
           )}
         </>
       )}
     </div>
+  )
+}
+
+function TextInPicture({ text }: { text: ImageText }) {
+  return (
+    <details className="panel picture-text" open={text.main}>
+      <summary className="panel__title">
+        <Icon name="note" /> Text in this picture{' '}
+        <span className="panel__aside">
+          {text.main ? 'read by Babel, and searchable' : 'a little text, not the main part'}
+        </span>
+      </summary>
+      <div className="note-body">{text.lines.join('\n')}</div>
+    </details>
   )
 }
 

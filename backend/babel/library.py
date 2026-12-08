@@ -16,6 +16,7 @@ import httpx
 import numpy as np
 
 from . import images as img
+from . import ocr
 from .config import Settings
 from .db import Database, item_row_to_dict, new_id, now
 from .embedder import Doc, Embedder
@@ -49,6 +50,14 @@ def title_from_filename(name: str) -> str:
     return re.sub(r"[_\-]+", " ", stem).strip() or "Untitled"
 
 
+def _main_text(it: dict) -> "ocr.ImageText | None":
+    """The picture's own words, if OCR found that they're its main part."""
+    if it.get("kind") != "image":
+        return None
+    found = ocr.ImageText.from_dict(it.get("image_text"))
+    return found if found and found.main and found.lines else None
+
+
 def is_meaningful_title(title: str) -> bool:
     if not title or _BORING_TITLE.match(title):
         return False
@@ -63,6 +72,7 @@ class Library:
         self.embedder = embedder
         self.index = VectorIndex(embedder.dim)
         self.tagger = Tagger(db, embedder)
+        self.read_image_text = ocr.read_text  # swappable in tests
         self.index.load(db, embedder.name)
 
     # ------------------------------------------------------------------ reading
@@ -142,8 +152,11 @@ class Library:
             return it["title"] or it.get("url") or "Untitled"
         if it["description_edited"] and it["description"]:
             return it["description"][:70] + ("…" if len(it["description"]) > 70 else "")
-        tags = [t["tag"] for t in it["tags"]][:3]
         kind = "Screenshot" if it["source"] == "screenshot" else "Photo"
+        text = _main_text(it)
+        if text and text.headline:  # a screenshot of a note is best named by what it says
+            return f"{kind}: “{text.headline}”"
+        tags = [t["tag"] for t in it["tags"]][:3]
         return f"{kind}: {', '.join(tags)}" if tags else it["title"]
 
     @staticmethod
@@ -152,6 +165,10 @@ class Library:
             return it["description"]
         tags = [t["tag"] for t in it["tags"]]
         base = it["title"] if is_meaningful_title(it["title"]) else it["kind"].capitalize()
+        text = _main_text(it)
+        if text:  # screen readers get the words, not just "screenshot, document"
+            kind = "Screenshot" if it["source"] == "screenshot" else "Image"
+            return f"{kind} with the text: “{text.snippet(300)}”"
         return f"{base}" + (f" — {', '.join(tags)}" if tags else "")
 
     # ------------------------------------------------------------------ ingestion
@@ -233,6 +250,7 @@ class Library:
         self._insert(item_id=item_id, kind="image", title=title, source=source,
                      thumb_path=thumb_path, image_path=image_path, width=w, height=h,
                      sha256=digest, dhash=dh, source_date=img.exif_datetime(data))
+        self._store_image_text(item_id, self.read_image_text(im))
         res = self._finish(item_id, note, image=im)
         res.possible_duplicate_of = near
         return res
@@ -262,6 +280,10 @@ class Library:
         if it["kind"] == "image":
             desc = it["description"] if it["description_edited"] else ""
             title = it["title"] if is_meaningful_title(it["title"]) else ""
+            text_in_it = _main_text(it)
+            if not title and text_in_it and text_in_it.headline:
+                title = text_in_it.headline
+            # body_text holds the picture's own words when they're its main part (see _store_image_text)
             text = " ".join(x for x in (desc, it["body_text"], notes, user_tags) if x)
             if not (title or text):
                 return None  # nothing but pixels: rely on the image vector
@@ -310,9 +332,63 @@ class Library:
         desc = it["description"]
         if it["kind"] == "image" and not it["description_edited"]:
             desc = describe_image([t["tag"] for t in tags])
+            text = _main_text(it)
+            if text:  # lead with what the picture says; keep "Looks like" for what it shows
+                looks = desc if tags else ""
+                desc = f"Text in it: “{text.snippet()}”" + (f"\n{looks}" if looks else "")
         with self.db.tx() as c:
             c.execute("UPDATE items SET tags = ?, description = ? WHERE id = ?",
                       (json.dumps(tags), desc, it["id"]))
+
+    # ------------------------------------------------------------------ text in pictures
+    def _store_image_text(self, item_id: str, found: "ocr.ImageText | None") -> bool:
+        """Keep what OCR read. Only text that is the main part of the picture becomes searchable
+        body text (and, via _auto_tag / display_title, the description and title); a sign in the
+        background or a watermark is recorded but otherwise ignored. Returns True if the
+        searchable text changed."""
+        if found is None:  # OCR not installed: leave it for a later run
+            return False
+        body = found.text if found.main else ""
+        old = self.db.one("SELECT body_text FROM items WHERE id = ?", (item_id,))
+        with self.db.tx() as c:
+            c.execute("UPDATE items SET image_text = ?, body_text = ? WHERE id = ?",
+                      (json.dumps(found.as_dict()), body, item_id))
+        return (old or {}).get("body_text", "") != body
+
+    def images_missing_text(self) -> list[str]:
+        rows = self.db.all("SELECT id, image_text FROM items WHERE kind = 'image' AND deleted_at IS NULL "
+                           "AND image_path IS NOT NULL")
+        out = []
+        for r in rows:
+            try:
+                version = json.loads(r["image_text"]).get("version", 0) if r["image_text"] else -1
+            except (TypeError, ValueError):
+                version = -1
+            if version < ocr.VERSION:
+                out.append(r["id"])
+        return out
+
+    def read_text_in_images(self, ids: list[str] | None = None, progress=None) -> int:
+        """Read (or re-read) the text in saved pictures; re-embed the ones whose words changed."""
+        ids = self.images_missing_text() if ids is None else ids
+        from PIL import Image
+
+        done = 0
+        for item_id in ids:
+            it = self.get_item(item_id)
+            path = self.settings.media_dir / (it["image_path"] or "")
+            if not it["image_path"] or not path.exists():
+                continue
+            with Image.open(path) as f:
+                found = self.read_image_text(f.convert("RGB"))
+            if found is None:
+                break  # OCR unavailable; try again next start
+            if self._store_image_text(item_id, found) or found.main:
+                self.embed_item(item_id, auto_tag=True)
+            done += 1
+            if progress:
+                progress(done)
+        return done
 
     def missing_embeddings(self) -> list[str]:
         rows = self.db.all(

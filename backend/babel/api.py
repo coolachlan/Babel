@@ -45,13 +45,22 @@ def _boot() -> None:
     state.search = SearchEngine(state.lib)
     state.starmap = StarMap(state.lib)
     missing = state.lib.missing_embeddings()
-    if missing:  # e.g. first run with the real model after using the fake one
+    unread = state.lib.images_missing_text()  # pictures saved before Babel could read text in them
+    if missing or unread:
         def work():
-            state.reindexing.update(running=True, done=0, total=len(missing))
-            for item_id in missing:
-                state.lib.reindex([item_id])
-                state.reindexing["done"] += 1
-            state.reindexing["running"] = False
+            lib_ = state.lib
+            state.reindexing.update(running=True, done=0, total=len(missing) + len(unread))
+            try:
+                for item_id in missing:  # e.g. first run with the real model after using the fake one
+                    lib_.reindex([item_id])
+                    state.reindexing["done"] += 1
+                if unread:
+                    base = state.reindexing["done"]
+                    lib_.read_text_in_images(unread, progress=lambda n: state.reindexing.update(done=base + n))
+            except Exception:
+                log.exception("Background re-reading failed")
+            finally:
+                state.reindexing["running"] = False
         threading.Thread(target=work, daemon=True).start()
 
 

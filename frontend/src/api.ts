@@ -49,6 +49,17 @@ export interface Item {
   alt_text: string
   display_title: string
   embedded: boolean
+  image_text: ImageText | null
+}
+
+/** Text Babel read in a picture. `main` = the text is the point of the picture (a note, a slide). */
+export interface ImageText {
+  lines: string[]
+  content: string[]
+  headline: string | null
+  main: boolean
+  coverage: number
+  words: number
 }
 
 export interface Shelf {

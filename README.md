@@ -83,6 +83,7 @@ backend/babel/
   linkpreview.py   URL cleanup (tracking params), OpenGraph / oEmbed / schema.org previews
   search.py        query hints, cross-modal scoring, related items, shelf suggestions, recommend
   tags.py          zero-shot auto-tags from the same embeddings (double as alt text)
+  ocr.py           reads text in pictures (RapidOCR, local) and judges if it's the main part
   starmap.py       Star Map: t-SNE layout, constellations (clusters) and their names
   access.py        share code for phone mode (run.py --lan)
   api.py           FastAPI routes; also serves the built frontend
@@ -129,6 +130,16 @@ Key ideas:
   and highlights the matches. Each new layout starts from the previous one and is rotated to match
   it, so stars stay put as you save more. There's a List view as a text alternative, plus keyboard
   access and high-contrast styling.
+* **Text in pictures.** Screenshots, notes and slides are read locally (RapidOCR, small ONNX
+  models bundled with the package, CPU, about 0.1-3 s per picture). Status bars, toolbars, low-
+  confidence guesses and stray characters are dropped, and run-together words are re-spaced. The
+  text only counts as the *main part* of a picture when there are enough words covering enough of
+  it, so a shop sign in a holiday photo doesn't take over. When it does count, the description
+  starts with "Text in it: ...", the title uses the headline (the first big line), the alt text
+  includes the words, and the full text joins the item's text vector, so you can search by what
+  the screenshot said. A description you've edited is never replaced. Pictures saved earlier are
+  re-read in the background at startup (bump `ocr.VERSION` to re-read after changing the rules).
+  Without the package installed, Babel skips this and works as before.
 * **Voice input.** Help Desk, notes and "why I saved this" fields accept dictation (browser Web
   Speech API; some browsers process speech online, and the button's tooltip says so).
 * **Lightweight storage.** Links keep a ~30 KB thumbnail, not the page. Uploaded images keep a
@@ -142,6 +153,6 @@ Key ideas:
 
 Phase 1 (core infrastructure) and Phase 2 (Help Desk conversation, Reading Rooms, Returns Cart
 with shelf ideas, opt-in auto-sort, voice input, related content, annotations) are done.
-Phase 3 so far: the Star Map, and a phone-sharing backend (`run.py --lan`, `POST /api/share`; the
+Phase 3 so far: the Star Map, text in pictures, and a phone-sharing backend (`run.py --lan`, `POST /api/share`; the
 iPhone app is a separate piece, see [docs/ios-share-extension.md](docs/ios-share-extension.md)).
 Other ideas: resurfacing, decay/archiving.

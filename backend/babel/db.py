@@ -116,6 +116,18 @@ class Database:
         self._write_lock = threading.Lock()
         with self.connect() as c:
             c.executescript(SCHEMA)
+            self._migrate(c)
+
+    # Columns added after the first release: (table, column, definition). Applied once, in order.
+    MIGRATIONS = [
+        ("items", "image_text", "TEXT"),  # JSON from ocr.ImageText; NULL = not read yet
+    ]
+
+    def _migrate(self, c: sqlite3.Connection) -> None:
+        for table, column, definition in self.MIGRATIONS:
+            have = {r[1] for r in c.execute(f"PRAGMA table_info({table})")}
+            if column not in have:
+                c.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
 
     def connect(self) -> sqlite3.Connection:
         conn = getattr(self._local, "conn", None)
@@ -158,4 +170,9 @@ def item_row_to_dict(row: dict) -> dict[str, Any]:
     d = dict(row)
     d["tags"] = json.loads(d.get("tags") or "[]")
     d["description_edited"] = bool(d.get("description_edited"))
+    raw = d.get("image_text")
+    try:
+        d["image_text"] = json.loads(raw) if raw else None
+    except (TypeError, ValueError):
+        d["image_text"] = None
     return d
