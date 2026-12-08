@@ -83,10 +83,12 @@ backend/babel/
   linkpreview.py   URL cleanup (tracking params), OpenGraph / oEmbed / schema.org previews
   search.py        query hints, cross-modal scoring, related items, shelf suggestions, recommend
   tags.py          zero-shot auto-tags from the same embeddings (double as alt text)
+  starmap.py       Star Map: t-SNE layout, constellations (clusters) and their names
+  access.py        share code for phone mode (run.py --lan)
   api.py           FastAPI routes; also serves the built frontend
   seed_data.py     sample library + eval queries
 frontend/src/
-  pages/           Library (The Stacks), Help Desk, Returns Cart, Shelves, Reading Rooms, Settings
+  pages/           Library (The Stacks), Help Desk, Returns Cart, Shelves, Reading Rooms, Star Map, Settings
   components/      Mole, catalog cards, add dialog, toasts
 ```
 
@@ -118,6 +120,15 @@ Key ideas:
   make them a new shelf.
 * **Auto-sort (opt-in per shelf).** A new save goes straight onto a shelf only when the match is
   strong, or clearly better than any other shelf. The save dialog says so and offers Undo.
+* **Star Map.** The whole library as a night sky (`GET /api/starmap`). Saves the model thinks are
+  alike sit close together (t-SNE). Each modality is centred on its own mean first, so pictures
+  mix with links about the same thing instead of all ending up on one side (the "modality gap").
+  Groups that are unusually close become constellations, drawn as the shortest tree joining their
+  stars. A constellation takes the name of your shelf if most of it is on one, otherwise the
+  vocabulary tag that sets it apart from the rest of the library. "Light up" runs a normal search
+  and highlights the matches. Each new layout starts from the previous one and is rotated to match
+  it, so stars stay put as you save more. There's a List view as a text alternative, plus keyboard
+  access and high-contrast styling.
 * **Voice input.** Help Desk, notes and "why I saved this" fields accept dictation (browser Web
   Speech API; some browsers process speech online, and the button's tooltip says so).
 * **Lightweight storage.** Links keep a ~30 KB thumbnail, not the page. Uploaded images keep a
@@ -131,5 +142,6 @@ Key ideas:
 
 Phase 1 (core infrastructure) and Phase 2 (Help Desk conversation, Reading Rooms, Returns Cart
 with shelf ideas, opt-in auto-sort, voice input, related content, annotations) are done.
-Phase 3 ideas: constellation map (`GET /api/map` already returns 2D positions), resurfacing,
-decay/archiving, share-target PWA.
+Phase 3 so far: the Star Map, and a phone-sharing backend (`run.py --lan`, `POST /api/share`; the
+iPhone app is a separate piece, see [docs/ios-share-extension.md](docs/ios-share-extension.md)).
+Other ideas: resurfacing, decay/archiving.

@@ -20,6 +20,7 @@ from .db import Database
 from .embedder import embedder_status, load_embedder
 from .library import Library, NotFound, SaveResult
 from .search import SearchEngine, parse_query
+from .starmap import StarMap
 
 log = logging.getLogger("babel")
 
@@ -27,6 +28,7 @@ log = logging.getLogger("babel")
 class State:
     lib: Library | None = None
     search: SearchEngine | None = None
+    starmap: StarMap | None = None
     reindexing: dict = {"running": False, "done": 0, "total": 0}
 
 
@@ -41,6 +43,7 @@ def _boot() -> None:
     emb = load_embedder()
     state.lib = Library(settings, db, emb)
     state.search = SearchEngine(state.lib)
+    state.starmap = StarMap(state.lib)
     missing = state.lib.missing_embeddings()
     if missing:  # e.g. first run with the real model after using the fake one
         def work():
@@ -299,9 +302,11 @@ def recommend(body: RecommendIn):
     return eng().recommend(body.brief, keep=body.keep, drop=body.drop, limit=body.limit)
 
 
-@app.get("/api/map")
-def library_map():
-    return eng().map_points()
+@app.get("/api/starmap")
+def star_map():
+    """The whole library as a sky: star positions, constellations (named groups) and pairs."""
+    assert state.starmap is not None
+    return state.starmap.build()
 
 
 # ---------------------------------------------------------------------- shelves

@@ -27,7 +27,8 @@ const PATHS: Record<string, string> = {
   pin: 'M9 4h6l-1 6 3 3H7l3-3zM12 13v8',
   thumbsDown: 'M7 4h10l3 8v2h-6l1 5-2 1-5-7V4zM3 4h4v10H3z',
   refresh: 'M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7',
-  wand: 'M4 20 15 9M14 4v3M18 6l-2 2M20 10h-3M12 6h0',
+  stars: 'M8 3l1.3 3.7L13 8l-3.7 1.3L8 13l-1.3-3.7L3 8l3.7-1.3zM17 12l1 2.6 2.6 1-2.6 1-1 2.6-1-2.6-2.6-1 2.6-1zM18 3.5v.01M5 18.5v.01',
+  wand:'M4 20 15 9M14 4v3M18 6l-2 2M20 10h-3M12 6h0',
 }
 
 export function Icon({ name, size = 18, className }: { name: keyof typeof PATHS | string; size?: number; className?: string }) {

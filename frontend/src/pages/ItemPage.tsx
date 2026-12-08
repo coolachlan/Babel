@@ -195,7 +195,10 @@ function ItemDetail({ item }: { item: Item }) {
       {related.data && related.data.length > 0 && (
         <div className="related">
           <h2 className="section-title">Nearby on the shelves</h2>
-          <p className="page-sub">Similar in meaning or look, found by the embedding model.</p>
+          <p className="page-sub">
+            Similar in meaning or look, found by the embedding model.{' '}
+            <Link to={`/star-map?item=${item.id}`}>See it on the star map</Link>
+          </p>
           <div className="grid grid--compact">
             {related.data.slice(0, 6).map((r) => (
               <ItemCard key={r.item.id} item={r.item} reasons={r.near_duplicate ? ['possible duplicate'] : undefined} />

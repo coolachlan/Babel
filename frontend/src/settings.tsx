@@ -56,6 +56,7 @@ const LABELS = {
   cart: ['Returns Cart', 'Inbox'],
   shelves: ['Shelves', 'Collections'],
   rooms: ['Reading Rooms', 'Projects'],
+  starmap: ['Star Map', 'Map'],
   settings: ['Comfort settings', 'Settings'],
 } as const
 

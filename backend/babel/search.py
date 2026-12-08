@@ -511,15 +511,3 @@ class SearchEngine:
         return [{"item": items[i], "score": round(s["score"], 3), "matched_via": s["via"],
                  "strength": "strong" if s["score"] >= 2.0 else "possible" if s["score"] >= 1.25 else "weak"}
                 for i, s in ranked if i in items]
-
-    # ------------------------------------------------------------------ map
-    def map_points(self) -> list[dict]:
-        """2D layout of the whole library (PCA) for the constellation view."""
-        ids, mat = self.lib.index.matrix("fused")
-        if len(ids) < 3:
-            return [{"id": i, "x": 0.0, "y": 0.0} for i in ids]
-        centered = mat - mat.mean(axis=0)
-        _, _, vt = np.linalg.svd(centered, full_matrices=False)
-        xy = centered @ vt[:2].T
-        xy = (xy - xy.min(axis=0)) / np.maximum(np.ptp(xy, axis=0), 1e-6)
-        return [{"id": i, "x": round(float(x), 4), "y": round(float(y), 4)} for i, (x, y) in zip(ids, xy)]

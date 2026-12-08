@@ -132,6 +132,40 @@ export interface SearchResponse {
   confidence: 'high' | 'medium' | 'low' | 'none'
 }
 
+export interface Star {
+  id: string
+  x: number // 0..1
+  y: number // 0..1
+  constellation: string | null
+  title: string
+  kind: Kind
+  source: string
+  thumb_url: string | null
+  alt_text: string
+  shelves: { id: string; name: string; color: string }[]
+  tags: string[]
+  created_at: number
+  open_count: number
+}
+
+export interface Constellation {
+  id: string
+  name: string
+  about: string[]
+  named_by: 'shelf' | 'model' | 'kind'
+  members: string[]
+  lines: [string, string][]
+  x: number
+  y: number // top of the group, where the label goes
+}
+
+export interface StarMapData {
+  stars: Star[]
+  constellations: Constellation[]
+  pairs: [string, string][]
+  layout: 'tsne' | 'pca' | 'single' | 'empty'
+}
+
 export interface Health {
   ok: boolean
   embedder: { state: string; name: string | null; model?: string; device?: string; reason?: string; cross_modal: boolean | null }
@@ -211,6 +245,7 @@ export const api = {
     req<SearchResponse>('/api/search', json('POST', { query, ...opts })),
   helpDesk: (turns: string[], refine: Refine = {}, exclude: string[] = []) =>
     req<HelpDeskResponse>('/api/helpdesk', json('POST', { turns, refine, exclude })),
+  starMap: () => req<StarMapData>('/api/starmap'),
   shelves: () => req<Shelf[]>('/api/shelves'),
   createShelf: (s: { name: string; description?: string; color?: string; icon?: string; auto_sort?: boolean }) =>
     req<Shelf>('/api/shelves', json('POST', s)),
