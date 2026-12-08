@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import threading
 from contextlib import asynccontextmanager
 
@@ -13,6 +14,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from .access import code_ok, is_local, share_code
 from .config import REPO_ROOT, settings
 from .db import Database
 from .embedder import embedder_status, load_embedder
@@ -62,6 +64,17 @@ app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http
                    allow_methods=["*"], allow_headers=["*"])
 settings.ensure_dirs()
 app.mount("/media", StaticFiles(directory=settings.media_dir), name="media")
+
+
+@app.middleware("http")
+async def _share_code_gate(request: Request, call_next):
+    """Requests from this laptop pass; anything from the network needs the share code (see access.py)."""
+    host = request.client.host if request.client else None
+    if not is_local(host) and not code_ok(request.headers.get("authorization"),
+                                          share_code(settings.data_dir)):
+        return JSONResponse({"detail": "Babel needs the share code for that (Authorization: Bearer <code>)."},
+                            status_code=401)
+    return await call_next(request)
 
 
 @app.exception_handler(NotFound)
@@ -150,6 +163,48 @@ async def upload(files: list[UploadFile] = File(...), note: str | None = Form(No
         except ValueError as exc:
             errors.append({"filename": f.filename, "error": str(exc)})
     return {"saved": out, "errors": errors}
+
+
+_URL_RE = re.compile(r"https?://[^\s<>\"']+")
+
+
+@app.post("/api/share")
+async def share(url: str | None = Form(None), text: str | None = Form(None), note: str | None = Form(None),
+                files: list[UploadFile] | None = File(None)):
+    """One door for the phone share sheet: send whatever the other app shared and Babel works out
+    what it is. Links inside shared text (e.g. "Check out this video https://...") are saved as links."""
+    note = (note or "").strip() or None
+    saved, errors = [], []
+    if not url and text:
+        m = _URL_RE.search(text)
+        if m:
+            url, text = m.group(0).rstrip(".,);]"), None
+    try:
+        if url:
+            saved.append(_saved(lib().add_link(url.strip(), note=note)))
+        elif text and text.strip():
+            saved.append(_saved(lib().add_text(text, note=note)))
+    except ValueError as exc:
+        errors.append({"filename": None, "error": str(exc)})
+    for f in files or []:
+        try:
+            saved.append(_saved(lib().add_file(f.filename or "shared.jpg", await f.read(), note=note)))
+        except ValueError as exc:
+            errors.append({"filename": f.filename, "error": str(exc)})
+    if not saved and not errors:
+        raise HTTPException(400, "Nothing to save: send a url, text or files")
+
+    fresh = [s for s in saved if not s["duplicate"]]
+    shelved = sorted({sh["name"] for s in fresh for sh in s["auto_shelved"]})
+    if not saved:
+        message = "Babel couldn't save that."
+    elif not fresh:
+        message = "Already in your library."
+    elif shelved:
+        message = "Saved and shelved on " + ", ".join(shelved) + "."
+    else:
+        message = "Saved! It's waiting in the Returns Cart."
+    return {"message": message, "saved": saved, "errors": errors}
 
 
 @app.get("/api/items/{item_id}")

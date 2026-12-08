@@ -51,6 +51,14 @@ back to this automatically and the sidebar says "Practice mode".
 | `BABEL_EMBED_DIM` | `768` | Matryoshka truncation: 768 / 512 / 256 |
 | `BABEL_DEVICE` | auto | force `cuda` or `cpu` |
 | `BABEL_USER_AGENT` | BabelLibrary/0.1 | identity used when fetching link previews |
+| `BABEL_SHARE_CODE` | generated | code other devices must send in `--lan` mode (kept in `data/share-code.txt`) |
+
+### Saving from a phone
+
+`backend\run.py --lan` also listens on the Wi-Fi network and prints the laptop's address plus a
+share code. Requests from other devices must send `Authorization: Bearer <code>`; requests from
+the laptop itself don't need it. Phones save through `POST /api/share`. The iPhone share extension
+handoff is in [docs/ios-share-extension.md](docs/ios-share-extension.md).
 
 ## Tests & retrieval eval
 
