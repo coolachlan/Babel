@@ -9,6 +9,7 @@ import './index.css'
 import { Layout } from './components/Layout'
 import { ToastProvider } from './components/Toast'
 import { SettingsProvider } from './settings'
+import { DustyShelfPage } from './pages/DustyShelfPage'
 import { HelpDeskPage } from './pages/HelpDeskPage'
 import { ItemPage } from './pages/ItemPage'
 import { LibraryPage } from './pages/LibraryPage'
@@ -36,6 +37,7 @@ createRoot(document.getElementById('root')!).render(
                 <Route path="reading-rooms" element={<ReadingRoomsPage />} />
                 <Route path="reading-rooms/:id" element={<ReadingRoomPage />} />
                 <Route path="star-map" element={<StarMapPage />} />
+                <Route path="dusty-shelf" element={<DustyShelfPage />} />
                 <Route path="item/:id" element={<ItemPage />} />
                 <Route path="settings" element={<SettingsPage />} />
               </Route>

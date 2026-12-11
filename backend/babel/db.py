@@ -121,6 +121,10 @@ class Database:
     # Columns added after the first release: (table, column, definition). Applied once, in order.
     MIGRATIONS = [
         ("items", "image_text", "TEXT"),  # JSON from ocr.ImageText; NULL = not read yet
+        # Dusty Shelf (see dusty.py)
+        ("items", "dusted_at", "REAL"),          # on the Dusty Shelf since; NULL = in the library
+        ("items", "dust", "TEXT"),               # JSON: what was packed away, where, how big
+        ("items", "dust_snooze_until", "REAL"),  # "keep it": don't suggest it again before this
     ]
 
     def _migrate(self, c: sqlite3.Connection) -> None:
@@ -175,4 +179,8 @@ def item_row_to_dict(row: dict) -> dict[str, Any]:
         d["image_text"] = json.loads(raw) if raw else None
     except (TypeError, ValueError):
         d["image_text"] = None
+    try:
+        d["dust"] = json.loads(d["dust"]) if d.get("dust") else None
+    except (TypeError, ValueError):
+        d["dust"] = None
     return d

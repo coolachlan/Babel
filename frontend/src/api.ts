@@ -50,6 +50,43 @@ export interface Item {
   display_title: string
   embedded: boolean
   image_text: ImageText | null
+  /** On the Dusty Shelf since (epoch seconds); null = in the library as usual. */
+  dusted_at: number | null
+  dust: DustInfo | null
+  dust_snooze_until: number | null
+}
+
+/** What packing a save for the Dusty Shelf did. `held` = originals put aside (can still come back). */
+export interface DustInfo {
+  held?: Partial<Record<'image_path' | 'thumb_path', string>>
+  packed_from?: Partial<Record<'image_path' | 'thumb_path', string>>
+  before_bytes?: number
+  jacket_bytes?: number
+  held_bytes?: number
+  freed_bytes?: number
+  cleared_at?: number | null
+  /** Set after bringing back a save whose original was cleared: it stays small. */
+  small_since?: number
+}
+
+export interface DustySuggestion {
+  item: Item
+  idle_days: number
+  reasons: string[]
+  frees_bytes: number
+  score: number
+}
+
+export interface DustyOverview {
+  items: (Item & { clear_after: number | null })[]
+  count: number
+  packed_bytes: number
+  held_bytes: number
+  freed_bytes: number
+  clearable: { ids: string[]; bytes: number }
+  media_bytes: number
+  after_days: number
+  grace_days: number
 }
 
 /** Text Babel read in a picture. `main` = the text is the point of the picture (a note, a slide). */
@@ -71,6 +108,7 @@ export interface Shelf {
   auto_sort: number
   created_at: number
   item_count: number
+  dusty_count: number
   cover_path: string | null
 }
 
@@ -181,7 +219,7 @@ export interface Health {
   ok: boolean
   embedder: { state: string; name: string | null; model?: string; device?: string; reason?: string; cross_modal: boolean | null }
   reindexing: { running: boolean; done: number; total: number }
-  stats: { total: number; cart: number; images: number; links: number; notes: number; shelves: number }
+  stats: { total: number; cart: number; images: number; links: number; notes: number; shelves: number; dusty: number }
 }
 
 export class ApiError extends Error {
@@ -275,4 +313,14 @@ export const api = {
   shelve: (shelfId: string, itemId: string, addedBy = 'user') =>
     req<Item>(`/api/shelves/${shelfId}/items/${itemId}?added_by=${addedBy}`, json('PUT')),
   unshelve: (shelfId: string, itemId: string) => req<Item>(`/api/shelves/${shelfId}/items/${itemId}`, json('DELETE')),
+  // Dusty Shelf: Babel suggests, the person decides; dust/bringBack undo each other.
+  dusty: () => req<DustyOverview>('/api/dusty'),
+  dustySuggestions: (limit = 12) => req<DustySuggestion[]>(`/api/dusty/suggestions?limit=${limit}`),
+  dust: (id: string) => req<{ item: Item }>(`/api/dusty/items/${id}`, json('PUT')),
+  /** undo = true when taking back a move just made: it stays a suggestion instead of being snoozed. */
+  bringBack: (id: string, undo = false) => req<Item>(`/api/dusty/items/${id}${undo ? '?snooze=false' : ''}`, json('DELETE')),
+  keepOut: (id: string) => req<Item>(`/api/dusty/items/${id}/keep`, json('POST')),
+  unkeep: (id: string) => req<Item>(`/api/dusty/items/${id}/keep`, json('DELETE')),
+  /** ids omitted: clear what Babel suggests (past the grace period). */
+  clearDust: (ids?: string[]) => req<{ cleared: string[]; freed_bytes: number }>('/api/dusty/clear', json('POST', { ids: ids ?? null })),
 }

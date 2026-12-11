@@ -165,6 +165,12 @@ export function ShelfPage() {
         items={items.data?.items ?? []}
         empty={<MoleSays>This shelf is empty. Shelve things from the {label('cart')} or any item’s page.</MoleSays>}
       />
+      {!!shelf?.dusty_count && (
+        <p className="hint spaced">
+          <Icon name="archive" size={14} /> {shelf.dusty_count} more {shelf.dusty_count === 1 ? 'save' : 'saves'} from this shelf{' '}
+          {shelf.dusty_count === 1 ? 'is' : 'are'} on the <Link to="/dusty-shelf">{label('dusty')}</Link>.
+        </p>
+      )}
       {shelf && (
         <button
           className="btn btn--danger btn--small spaced"

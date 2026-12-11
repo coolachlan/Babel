@@ -7,7 +7,7 @@ import { ItemCard } from '../components/ItemCard'
 import { MoleSays } from '../components/Mole'
 import { useToast } from '../components/Toast'
 import { VoiceButton } from '../components/VoiceButton'
-import { KIND_LABELS, displayTitle, fullDate, relativeDate, sourceLabel } from '../format'
+import { KIND_LABELS, displayTitle, fullDate, relativeDate, shortDate, sourceLabel } from '../format'
 import { useLabel } from '../settings'
 
 export function ItemPage() {
@@ -83,6 +83,21 @@ function ItemDetail({ item }: { item: Item }) {
             <button className="btn" onClick={share}>
               <Icon name="share" /> Share
             </button>
+            {!item.dusted_at && (
+              <button
+                className="btn"
+                onClick={async () => {
+                  await api.dust(item.id)
+                  refresh()
+                  toast(`Moved to the ${label('dusty')} and packed small.`, async () => {
+                    await api.bringBack(item.id, true)
+                    refresh()
+                  })
+                }}
+              >
+                <Icon name="archive" /> {label('dusty')}
+              </button>
+            )}
             <button className="btn btn--danger" onClick={remove}>
               <Icon name="trash" /> Remove
             </button>
@@ -90,6 +105,7 @@ function ItemDetail({ item }: { item: Item }) {
         </div>
 
         <div className="detail__info">
+          <DustBanner item={item} onChange={refresh} />
           <EditableTitle item={item} onSaved={refresh} />
           <dl className="facts">
             <dt>Type</dt>
@@ -208,6 +224,47 @@ function ItemDetail({ item }: { item: Item }) {
         </div>
       )}
     </section>
+  )
+}
+
+function DustBanner({ item, onChange }: { item: Item; onChange: () => void }) {
+  const toast = useToast()
+  const label = useLabel()
+  const d = item.dust
+  if (!item.dusted_at) {
+    if (!d?.small_since) return null
+    return (
+      <p className="hint dust-note">
+        <Icon name="archive" size={14} /> This picture’s full-size original was cleared from the {label('dusty')} on{' '}
+        {shortDate(d.small_since)}. Babel kept a small copy.
+      </p>
+    )
+  }
+  const held = !!d?.held && Object.keys(d.held).length > 0
+  return (
+    <div className="panel dust-banner" role="status">
+      <p>
+        <Icon name="archive" size={16} /> <strong>On the {label('dusty')}</strong> since {shortDate(item.dusted_at)}.{' '}
+        {held
+          ? 'It’s packed small. The full-size original is put aside and comes back with it.'
+          : d?.cleared_at
+            ? `Its full-size original was cleared on ${shortDate(d.cleared_at)}. Babel kept a small copy and everything that describes it.`
+            : 'Everything that describes it is kept, and it’s still searchable.'}
+      </p>
+      <button
+        className="btn btn--small btn--primary"
+        onClick={async () => {
+          await api.bringBack(item.id)
+          onChange()
+          toast('Brought back to the library.', async () => {
+            await api.dust(item.id)
+            onChange()
+          })
+        }}
+      >
+        <Icon name="back" size={14} /> Bring back
+      </button>
+    </div>
   )
 }
 

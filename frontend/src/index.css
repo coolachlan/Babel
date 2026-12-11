@@ -1891,3 +1891,43 @@ fieldset.panel {
 .link-btn.is-selected {
   font-weight: 700;
 }
+
+/* ---------------------------------------------------------------- Dusty Shelf */
+.status--dusty {
+  color: var(--ink-soft);
+  font-weight: 700;
+}
+.card--dusty {
+  border-top-style: dashed;
+}
+.card--dusty .card__thumb img {
+  filter: sepia(0.35) saturate(0.8);
+}
+[data-contrast='high'] .card--dusty .card__thumb img {
+  filter: none;
+}
+.dust-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem 1rem;
+  background: var(--brass-tint);
+  border-color: var(--brass);
+}
+.dust-banner p {
+  margin: 0;
+  flex: 1 1 18rem;
+}
+.dust-clear {
+  margin-top: 2rem;
+  border-color: var(--brass);
+}
+.dust-clear p {
+  margin: 0 0 0.75rem;
+}
+.dust-note {
+  display: flex;
+  gap: 0.35rem;
+  align-items: flex-start;
+  margin-bottom: 0.75rem;
+}

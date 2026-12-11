@@ -29,6 +29,7 @@ const PATHS: Record<string, string> = {
   refresh: 'M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7',
   stars: 'M8 3l1.3 3.7L13 8l-3.7 1.3L8 13l-1.3-3.7L3 8l3.7-1.3zM17 12l1 2.6 2.6 1-2.6 1-1 2.6-1-2.6-2.6-1 2.6-1zM18 3.5v.01M5 18.5v.01',
   wand:'M4 20 15 9M14 4v3M18 6l-2 2M20 10h-3M12 6h0',
+  archive: 'M3 4h18v4H3zM5 8v12h14V8M10 12h4',
 }
 
 export function Icon({ name, size = 18, className }: { name: keyof typeof PATHS | string; size?: number; className?: string }) {

@@ -93,8 +93,12 @@ class Library:
     def list_items(self, *, status: str | None = None, kind: str | None = None,
                    source: str | None = None, shelf_id: str | None = None, tag: str | None = None,
                    text: str | None = None, sort: str = "newest", limit: int = 60,
-                   offset: int = 0, deleted: bool = False) -> dict:
+                   offset: int = 0, deleted: bool = False, dusty: bool | None = False) -> dict:
+        """dusty: False = the library as usual (Dusty Shelf hidden), True = only the Dusty Shelf,
+        None = both."""
         where, args = ["i.deleted_at IS NOT NULL" if deleted else "i.deleted_at IS NULL"], []
+        if dusty is not None and not deleted:
+            where.append("i.dusted_at IS NOT NULL" if dusty else "i.dusted_at IS NULL")
         if status:
             where.append("i.status = ?"); args.append(status)
         if kind:
@@ -115,6 +119,7 @@ class Library:
             "title": "i.title COLLATE NOCASE ASC",
             "recently-opened": "COALESCE(i.last_opened_at, 0) DESC",
             "least-opened": "i.open_count ASC, i.created_at ASC",
+            "recently-dusted": "COALESCE(i.dusted_at, 0) DESC",
         }.get(sort, "i.created_at DESC")
         w = " AND ".join(where)
         total = self.db.one(f"SELECT COUNT(*) AS n FROM items i WHERE {w}", tuple(args))["n"]
@@ -363,10 +368,10 @@ class Library:
         if doc:
             vecs["text"] = self.embedder.embed_documents([doc])[0]
         if image is None:
-            path = it["image_path"] or it["thumb_path"]
-            if path and (self.settings.media_dir / path).exists():
+            source = self.picture_file(it)
+            if source:
                 from PIL import Image
-                with Image.open(self.settings.media_dir / path) as f:
+                with Image.open(source) as f:
                     image = f.convert("RGB")
         if image is not None:
             vecs["image"] = self.embedder.embed_images([image])[0]
@@ -381,6 +386,19 @@ class Library:
 
         if auto_tag:
             self._auto_tag(it, vecs)
+
+    def picture_file(self, it: dict) -> Path | None:
+        """The best copy of an item's picture on disk. A save on the Dusty Shelf shows a small
+        dust jacket, but its put-aside original (if not cleared yet) is better for embedding."""
+        held = (it.get("dust") or {}).get("held") or {}
+        candidates = [(self.settings.media_dir, it.get("image_path")),
+                      (self.settings.dust_dir, held.get("image_path")),
+                      (self.settings.dust_dir, held.get("thumb_path")),
+                      (self.settings.media_dir, it.get("thumb_path"))]
+        for base, rel in candidates:
+            if rel and (base / rel).exists():
+                return base / rel
+        return None
 
     def _auto_tag(self, it: dict, vecs: dict[str, np.ndarray]) -> None:
         found: list[str] = []
@@ -541,9 +559,11 @@ class Library:
     def list_shelves(self) -> list[dict]:
         return self.db.all(
             "SELECT s.*, (SELECT COUNT(*) FROM item_shelves x JOIN items i ON i.id = x.item_id "
-            " WHERE x.shelf_id = s.id AND i.deleted_at IS NULL) AS item_count, "
+            " WHERE x.shelf_id = s.id AND i.deleted_at IS NULL AND i.dusted_at IS NULL) AS item_count, "
+            "(SELECT COUNT(*) FROM item_shelves x JOIN items i ON i.id = x.item_id "
+            " WHERE x.shelf_id = s.id AND i.deleted_at IS NULL AND i.dusted_at IS NOT NULL) AS dusty_count, "
             "(SELECT i.thumb_path FROM item_shelves x JOIN items i ON i.id = x.item_id "
-            " WHERE x.shelf_id = s.id AND i.deleted_at IS NULL AND i.thumb_path IS NOT NULL "
+            " WHERE x.shelf_id = s.id AND i.deleted_at IS NULL AND i.dusted_at IS NULL AND i.thumb_path IS NOT NULL "
             " ORDER BY x.added_at DESC LIMIT 1) AS cover_path "
             "FROM shelves s ORDER BY s.name COLLATE NOCASE")
 
@@ -658,8 +678,9 @@ class Library:
 
     def stats(self) -> dict:
         r = self.db.one(
-            "SELECT COUNT(*) AS total, SUM(status='cart') AS cart, SUM(kind='image') AS images, "
-            "SUM(kind='link') AS links, SUM(kind='text') AS notes FROM items WHERE deleted_at IS NULL")
+            "SELECT COUNT(*) AS total, SUM(status='cart' AND dusted_at IS NULL) AS cart, "
+            "SUM(kind='image') AS images, SUM(kind='link') AS links, SUM(kind='text') AS notes, "
+            "SUM(dusted_at IS NOT NULL) AS dusty FROM items WHERE deleted_at IS NULL")
         return {k: (v or 0) for k, v in r.items()} | {"shelves": len(self.list_shelves())}
 
 

@@ -7,7 +7,7 @@ import { Icon } from './Icon'
 export function ItemCard({ item, children, reasons }: { item: Item; children?: React.ReactNode; reasons?: string[] }) {
   const snippet = item.kind === 'text' ? item.body_text : item.description
   return (
-    <article className={`card card--${item.kind}`}>
+    <article className={`card card--${item.kind}${item.dusted_at ? ' card--dusty' : ''}`}>
       <Link to={`/item/${item.id}`} className="card__link">
         {item.thumb_url ? (
           <div className="card__thumb">
@@ -36,7 +36,11 @@ export function ItemCard({ item, children, reasons }: { item: Item; children?: R
             <span>
               <Icon name="clock" size={13} /> {relativeDate(item.created_at)}
             </span>
-            {item.status === 'cart' ? (
+            {item.dusted_at ? (
+              <span className="status status--dusty">
+                <Icon name="archive" size={13} /> Dusty Shelf
+              </span>
+            ) : item.status === 'cart' ? (
               <span className="status status--cart">
                 <Icon name="inbox" size={13} /> Unsorted
               </span>

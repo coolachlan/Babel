@@ -60,6 +60,7 @@ export function Layout() {
     { to: '/shelves', icon: 'shelf', label: label('shelves') },
     { to: '/reading-rooms', icon: 'lamp', label: label('rooms') },
     { to: '/star-map', icon: 'stars', label: label('starmap') },
+    { to: '/dusty-shelf', icon: 'archive', label: label('dusty') },
   ]
 
   return (

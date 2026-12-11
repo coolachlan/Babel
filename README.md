@@ -51,6 +51,8 @@ back to this automatically and the sidebar says "Practice mode".
 | `BABEL_EMBED_DIM` | `768` | Matryoshka truncation: 768 / 512 / 256 |
 | `BABEL_DEVICE` | auto | force `cuda` or `cpu` |
 | `BABEL_USER_AGENT` | BabelLibrary/0.1 | identity used when fetching link previews |
+| `BABEL_DUST_AFTER_DAYS` | `60` | Dusty Shelf: suggest saves untouched (not opened, noted or pinned) this long |
+| `BABEL_DUST_GRACE_DAYS` | `30` | Dusty Shelf: keep put-aside originals this long before suggesting clearing |
 | `BABEL_SHARE_CODE` | generated | code other devices must send in `--lan` mode (kept in `data/share-code.txt`) |
 
 ### Saving from a phone
@@ -86,11 +88,12 @@ backend/babel/
   tags.py          zero-shot auto-tags from the same embeddings (double as alt text)
   ocr.py           reads text in pictures (RapidOCR, local) and judges if it's the main part
   starmap.py       Star Map: t-SNE layout, constellations (clusters) and their names
+  dusty.py         Dusty Shelf: forgotten-save suggestions, packing small, bring back, clearing
   access.py        share code for phone mode (run.py --lan)
   api.py           FastAPI routes; also serves the built frontend
   seed_data.py     sample library + eval queries
 frontend/src/
-  pages/           Library (The Stacks), Help Desk, Returns Cart, Shelves, Reading Rooms, Star Map, Settings
+  pages/           Library (The Stacks), Help Desk, Returns Cart, Shelves, Reading Rooms, Star Map, Dusty Shelf, Settings
   components/      Mole, catalog cards, add dialog, toasts
 ```
 
@@ -146,6 +149,19 @@ Key ideas:
 * **Lightweight storage.** Links keep a ~30 KB thumbnail, not the page. Uploaded images keep a
   resized copy (max 1600 px WebP) plus thumbnail. Exact duplicates (same file or same cleaned URL)
   are merged; near-identical images are flagged.
+* **Dusty Shelf (long-term storage).** Babel suggests saves that are gathering dust: nothing has
+  opened, noted or pinned them for 60+ days, and they aren't close to anything saved or opened in
+  the last month. That last check uses the same embeddings: each save's similarity to its nearest
+  recent save is compared with the rest of the library's. Reasons are shown ("saved 5 months ago,
+  never opened", "a newer near-copy is in your library"); "Keep it" stops a suggestion. Moving a
+  save there takes it out of the Stacks, Returns Cart and shelf views and packs it small: the
+  full-size picture and thumbnail are put aside in `data/dusty/` and a 320 px "dust jacket" stands
+  in. Title, description, tags, alt text, text in the picture, notes, link, dates, shelves and
+  vectors all stay, so search, the Help Desk and related items still find it. "Bring back" restores
+  it exactly. After 30 days Babel suggests clearing the put-aside originals to free the space for
+  good. That's the one step that can't be fully undone, so it asks first: a cleared picture comes
+  back as its jacket, and a link fetches its preview again. Nothing moves or gets deleted without a
+  click. Code: `backend/babel/dusty.py`.
 * **Undo everywhere.** Deletes are soft and every shelf change can be undone.
 * **Accessibility.** Atkinson Hyperlegible body font, text size up to 150%, high-contrast theme,
   reduced motion, Plain mode (no mole, plain labels), status shown as icon + text, never colour alone.
@@ -154,6 +170,6 @@ Key ideas:
 
 Phase 1 (core infrastructure) and Phase 2 (Help Desk conversation, Reading Rooms, Returns Cart
 with shelf ideas, opt-in auto-sort, voice input, related content, annotations) are done.
-Phase 3 so far: the Star Map, text in pictures, and a phone-sharing backend (`run.py --lan`, `POST /api/share`; the
+Phase 3 so far: the Star Map, text in pictures, the Dusty Shelf, and a phone-sharing backend (`run.py --lan`, `POST /api/share`; the
 iPhone app is a separate piece, see [docs/ios-share-extension.md](docs/ios-share-extension.md)).
-Other ideas: resurfacing, decay/archiving.
+Other ideas: resurfacing.

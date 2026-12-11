@@ -18,6 +18,7 @@ from starlette.datastructures import UploadFile as StarletteUploadFile
 from .access import code_ok, is_local, share_code
 from .config import REPO_ROOT, settings
 from .db import Database
+from .dusty import DustyShelf
 from .embedder import embedder_status, load_embedder
 from .library import Library, NotFound, SaveResult, _looks_like_image
 from .search import SearchEngine, parse_query
@@ -30,6 +31,7 @@ class State:
     lib: Library | None = None
     search: SearchEngine | None = None
     starmap: StarMap | None = None
+    dusty: DustyShelf | None = None
     reindexing: dict = {"running": False, "done": 0, "total": 0}
 
 
@@ -45,6 +47,7 @@ def _boot() -> None:
     state.lib = Library(settings, db, emb)
     state.search = SearchEngine(state.lib)
     state.starmap = StarMap(state.lib)
+    state.dusty = DustyShelf(state.lib)
     missing = state.lib.missing_embeddings()
     unread = state.lib.images_missing_text()  # pictures saved before Babel could read text in them
     if missing or unread:
@@ -110,6 +113,11 @@ def eng() -> SearchEngine:
     return state.search
 
 
+def dusty() -> DustyShelf:
+    assert state.dusty is not None
+    return state.dusty
+
+
 def _saved(r: SaveResult) -> dict:
     auto = [] if r.duplicate else eng().auto_sort(r.item["id"])
     item = lib().get_item(r.item["id"]) if auto else r.item
@@ -151,9 +159,10 @@ class NoteIn(BaseModel):
 @app.get("/api/items")
 def list_items(status: str | None = None, kind: str | None = None, source: str | None = None,
                shelf: str | None = None, tag: str | None = None, q: str | None = None,
-               sort: str = "newest", limit: int = 60, offset: int = 0, deleted: bool = False):
+               sort: str = "newest", limit: int = 60, offset: int = 0, deleted: bool = False,
+               dusty: bool = False):
     return lib().list_items(status=status, kind=kind, source=source, shelf_id=shelf, tag=tag, text=q,
-                            sort=sort, limit=min(limit, 200), offset=offset, deleted=deleted)
+                            sort=sort, limit=min(limit, 200), offset=offset, deleted=deleted, dusty=dusty)
 
 
 @app.post("/api/items/link")
@@ -428,6 +437,51 @@ def cart_suggestions():
 @app.get("/api/shelf-ideas")
 def shelf_ideas():
     return eng().shelf_ideas()
+
+
+# ---------------------------------------------------------------------- dusty shelf
+
+class ClearIn(BaseModel):
+    ids: list[str] | None = None  # None: what Babel suggests (put aside longer than the grace period)
+
+
+@app.get("/api/dusty")
+def dusty_overview():
+    """What's on the Dusty Shelf and how much space it saves."""
+    return dusty().overview()
+
+
+@app.get("/api/dusty/suggestions")
+def dusty_suggestions(limit: int = 12):
+    """Saves that look forgotten. Suggestions only: nothing moves until the person says so."""
+    return dusty().suggestions(limit=min(limit, 100))
+
+
+@app.put("/api/dusty/items/{item_id}")
+def dust_item(item_id: str):
+    item = dusty().dust(item_id)
+    return {"item": item, "undo": f"DELETE /api/dusty/items/{item_id}"}
+
+
+@app.delete("/api/dusty/items/{item_id}")
+def bring_back(item_id: str, snooze: bool = True):
+    """snooze=false when undoing a move just made, so it stays a suggestion."""
+    return dusty().bring_back(item_id, snooze=snooze)
+
+
+@app.post("/api/dusty/items/{item_id}/keep")
+def keep_item(item_id: str, days: float | None = None):
+    return dusty().keep(item_id, days)
+
+
+@app.delete("/api/dusty/items/{item_id}/keep")
+def unkeep_item(item_id: str):
+    return dusty().unkeep(item_id)
+
+
+@app.post("/api/dusty/clear")
+def clear_dust(body: ClearIn):
+    return dusty().clear(body.ids)
 
 
 # ---------------------------------------------------------------------- reading rooms

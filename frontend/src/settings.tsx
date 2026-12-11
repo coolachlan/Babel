@@ -57,6 +57,7 @@ const LABELS = {
   shelves: ['Shelves', 'Collections'],
   rooms: ['Reading Rooms', 'Projects'],
   starmap: ['Star Map', 'Map'],
+  dusty: ['Dusty Shelf', 'Archive'],
   settings: ['Comfort settings', 'Settings'],
 } as const
 
